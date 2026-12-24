@@ -1401,7 +1401,9 @@ app.get("/api/companies/:cnpj/events", cacheMiddleware, async (req, res) => {
 // Actions esperando isso tudo dentro de um único request HTTP.
 // ─────────────────────────────────────────────────────────────
 app.post("/api/internal/ingest-all", requireInternalKey, (req, res) => {
-  const runId = ingestRunner.start(sendWatchlistNotifications);
+  const runId = ingestRunner.start(sendWatchlistNotifications, {
+    priceYears: (req.body?.priceYears || []).filter((y) => Number.isInteger(y) && y >= 2020 && y <= 2100),
+  });
   if (!runId) {
     return res.status(202).json({ status: "em andamento", runId: ingestRunner.getStatus().runId });
   }

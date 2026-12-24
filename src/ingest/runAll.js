@@ -37,7 +37,7 @@ async function ingestYears(ingestYear, now = new Date()) {
   return notes.join("; ") || undefined;
 }
 
-function buildSteps(startedAt, notify) {
+function buildSteps(startedAt, notify, priceYears = []) {
   const byYear = (mod) => () => ingestYears(require(mod).ingestYear, startedAt);
   const steps = [
     { name: "Negociações de insiders", critical: true, run: byYear("./fetchVlmo") },
@@ -56,6 +56,13 @@ function buildSteps(startedAt, notify) {
     { name: "Processos sancionadores", run: () => require("./fetchSancionador").ingest() },
     { name: "Formulário de Referência", run: byYear("./fetchFRE") },
   ];
+  // Recarga manual de anos inteiros de preço (campo do workflow no GitHub).
+  for (const year of priceYears) {
+    steps.push({
+      name: `Recarga de preços ${year}`,
+      run: async () => `${await require("./fetchCotahist").ingestYear(year)} cotações`,
+    });
+  }
   // Balanço anual muda pouco e é o arquivo mais pesado: 1ª semana do mês.
   if (startedAt.getUTCDate() <= 7) {
     steps.push({
@@ -97,7 +104,7 @@ async function runSteps(steps, onStep = () => {}) {
 }
 
 // Começa em segundo plano. Devolve null se já houver uma rodada em curso.
-function start(notify) {
+function start(notify, { priceYears } = {}) {
   if (status.running) return null;
   const startedAt = new Date();
   status = {
@@ -112,7 +119,7 @@ function start(notify) {
 
   (async () => {
     try {
-      const results = await runSteps(buildSteps(startedAt, notify), (r) => current.steps.push(r));
+      const results = await runSteps(buildSteps(startedAt, notify, priceYears), (r) => current.steps.push(r));
       current.success = results.every((r) => r.ok || !r.critical);
       current.tickers = await require("../db/tickerOverrides").auditTickers();
     } catch (err) {

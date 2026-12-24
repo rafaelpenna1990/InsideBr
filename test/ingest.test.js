@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const { yearsToIngest, ingestYears, runSteps } = require("../src/ingest/runAll");
-const { weekdaysAfter } = require("../src/ingest/fetchCotahist");
+const { weekdaysAfter, isStockQuote } = require("../src/ingest/fetchCotahist");
 
 const jan = new Date("2027-01-04T09:00:00Z");
 const dec = new Date("2026-12-28T09:00:00Z");
@@ -38,4 +38,12 @@ test("uma etapa que falha não impede as seguintes", async () => {
 test("dias úteis que faltam, pulando fim de semana", () => {
   assert.deepEqual(weekdaysAfter("2026-12-17", "2026-12-21"), ["2026-12-18", "2026-12-21"]);
   assert.deepEqual(weekdaysAfter("2026-12-18", "2026-12-20"), []);
+});
+
+test("cotações: aceita empresa em recuperação, recusa fracionário e opção", () => {
+  const line = (bdi, market) => `0120261223${bdi}${"BOBR4".padEnd(12)}${market}`;
+  assert.equal(isStockQuote(line("02", "010")), true);
+  assert.equal(isStockQuote(line("08", "010")), true);
+  assert.equal(isStockQuote(line("96", "020")), false);
+  assert.equal(isStockQuote(line("78", "070")), false);
 });

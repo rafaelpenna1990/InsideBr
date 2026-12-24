@@ -5,6 +5,10 @@ on:
     # Toda segunda-feira às 09:00 UTC (06:00 no horário de Brasília)
     - cron: "0 9 * * 1"
   workflow_dispatch: # permite disparar manualmente pela aba "Actions" do GitHub também
+    inputs:
+      anos_precos:
+        description: "Recarregar preços de anos inteiros (ex: 2025 2026). Normalmente vazio."
+        required: false
 
 permissions:
   actions: write # só pra manter este agendamento ativo (último passo)
@@ -19,6 +23,7 @@ jobs:
     env:
       API: https://insidebr.onrender.com
       INGEST_KEY: ${{ secrets.INGEST_SECRET }}
+      PRICE_YEARS: ${{ inputs.anos_precos }}
     steps:
       - name: Acordar o backend
         run: |
@@ -28,7 +33,9 @@ jobs:
       - name: Atualizar e esperar o resultado
         run: |
           set -euo pipefail
+          body=$(jq -nc --arg y "$PRICE_YEARS" '{priceYears: [$y | scan("[0-9]{4}") | tonumber]}')
           run_id=$(curl -X POST "$API/api/internal/ingest-all" -H "x-ingest-key: $INGEST_KEY" \
+            -H "Content-Type: application/json" -d "$body" \
             --fail --silent --show-error --max-time 90 | jq -r .runId)
           echo "Rodada $run_id iniciada"
 
