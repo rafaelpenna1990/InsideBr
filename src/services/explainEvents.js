@@ -7,7 +7,7 @@
  *  3. na dúvida, não mostra: fica só o título e o link, como sempre.
  *
  * Os primeiros resumos ficam em rascunho até alguém conferir e liberar pelo
- * workflow "Resumos por IA". Só funciona com ANTHROPIC_API_KEY no Render.
+ * workflow "Resumos por IA". Só funciona com ANTHROPIC_API_KEY no Railway.
  */
 const pool = require("../db/pool");
 const { missingNumbers } = require("./numberCheck");

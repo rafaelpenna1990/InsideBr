@@ -1086,7 +1086,7 @@ app.post("/api/internal/explanations", requireInternalKey, async (req, res) => {
     const { action, reject } = req.body || {};
     if (action === "gerar") {
       if (!explainEvents.isEnabled()) {
-        return res.status(409).json({ status: "erro", message: "falta ANTHROPIC_API_KEY no Render" });
+        return res.status(409).json({ status: "erro", message: "falta ANTHROPIC_API_KEY no Railway" });
       }
       return res.status(202).json({ started: explainEvents.startJob() });
     }
@@ -2057,7 +2057,7 @@ app.get("/privacy", (req, res) => {
     <li><strong>Anthropic</strong>: quando o app mostra um resumo de fato relevante feito por
     IA, ela recebeu só o documento público da CVM, nada sobre você.</li>
     <li><strong>brapi.dev</strong>: provedor de cotações de mercado em tempo real.</li>
-    <li><strong>Render</strong>: hospedagem do nosso servidor e banco de dados.</li>
+    <li><strong>Railway</strong>: hospedagem do nosso servidor e banco de dados.</li>
   </ul>
   <p>Nenhum desses terceiros recebe dado pessoal seu através do InsideBR — só o token
   técnico do dispositivo, quando aplicável.</p>

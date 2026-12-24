@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      API: https://insidebr.onrender.com
+      API: https://insidebr-production.up.railway.app
       KEY: ${{ secrets.INGEST_SECRET }}
       ACAO: ${{ inputs.acao }}
       REPROVAR: ${{ inputs.reprovar }}

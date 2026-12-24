@@ -9,7 +9,7 @@
 const webpush = require("web-push");
 const pool = require("../db/pool");
 
-const CONTACT = process.env.PUBLIC_URL || "https://insidebr.onrender.com";
+const CONTACT = process.env.PUBLIC_URL || "https://insidebr-production.up.railway.app";
 
 // O servidor faz POST no endereço que o navegador informou. Aceitar só os
 // serviços de push conhecidos impede usar isso pra acessar outros lugares.
