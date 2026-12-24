@@ -1,4 +1,5 @@
 require("dotenv").config();
+const path = require("path");
 const express = require("express");
 const pool = require("./db/pool");
 const { tickerHistory, currentTicker, RENAMES } = require("./db/tickerOverrides");
@@ -25,6 +26,19 @@ function requireInternalKey(req, res, next) {
   next();
 }
 app.use("/api/debug", requireInternalKey);
+
+// Versão web do app (gerada no repositório InsideBr-app: npm run build:web).
+// Os arquivos em _expo/ e assets/ têm hash no nome, então podem ficar em
+// cache pra sempre; o resto é conferido a cada abertura.
+app.use(
+  "/app",
+  express.static(path.join(__dirname, "..", "public", "app"), {
+    setHeaders: (res, file) => {
+      const hashed = /[\\/](_expo|assets)[\\/]/.test(file);
+      res.set("Cache-Control", hashed ? "public, max-age=31536000, immutable" : "no-cache");
+    },
+  })
+);
 
 app.get("/", (req, res) => {
   res.json({ status: "InsideBR API rodando" });
