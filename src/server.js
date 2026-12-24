@@ -4,6 +4,7 @@ const express = require("express");
 const pool = require("./db/pool");
 const { tickerHistory, currentTicker, RENAMES } = require("./db/tickerOverrides");
 const ingestRunner = require("./ingest/runAll");
+const { summarize } = require("./utils/financials");
 
 const app = express();
 app.use(express.json());
@@ -1420,8 +1421,11 @@ app.get("/api/companies/:cnpj/events", cacheMiddleware, async (req, res) => {
 // Actions esperando isso tudo dentro de um único request HTTP.
 // ─────────────────────────────────────────────────────────────
 app.post("/api/internal/ingest-all", requireInternalKey, (req, res) => {
+  const years = (list) =>
+    (list || []).filter((y) => Number.isInteger(y) && y >= 2020 && y <= 2100);
   const runId = ingestRunner.start(sendWatchlistNotifications, {
-    priceYears: (req.body?.priceYears || []).filter((y) => Number.isInteger(y) && y >= 2020 && y <= 2100),
+    priceYears: years(req.body?.priceYears),
+    financialYears: years(req.body?.financialYears),
   });
   if (!runId) {
     return res.status(202).json({ status: "em andamento", runId: ingestRunner.getStatus().runId });
@@ -1709,18 +1713,6 @@ app.get("/api/companies/:cnpj/financials", cacheMiddleware, async (req, res) => 
       return res.json({ available: false });
     }
 
-    // Pega a linha de nível mais alto (código de conta mais curto) que
-    // bate com o rótulo procurado — mais confiável que um código fixo,
-    // que varia entre banco, seguradora e empresa comum.
-    function findTopLine(rowsForYear, statementType, pattern) {
-      const candidates = rowsForYear.filter(
-        (r) => r.statement_type === statementType && pattern.test(r.account_description || "")
-      );
-      if (candidates.length === 0) return null;
-      candidates.sort((a, b) => a.account_code.length - b.account_code.length);
-      return Number(candidates[0].value);
-    }
-
     // Agrupa por ano (reference_date) — um item por ano disponível.
     const byYear = new Map();
     for (const row of rowsResult.rows) {
@@ -1733,10 +1725,7 @@ app.get("/api/companies/:cnpj/financials", cacheMiddleware, async (req, res) => 
       .sort((a, b) => b[0] - a[0])
       .map(([, rowsForYear]) => ({
         referenceDate: rowsForYear[0].reference_date,
-        revenue: findTopLine(rowsForYear, "DRE", /receita/i),
-        netIncome: findTopLine(rowsForYear, "DRE", /lucro.*l[ií]quido|resultado.*l[ií]quido/i),
-        totalAssets: findTopLine(rowsForYear, "BPA", /ativo total/i),
-        equity: findTopLine(rowsForYear, "BPP", /patrim[oô]nio l[ií]quido/i),
+        ...summarize(rowsForYear),
       }));
 
     res.json({

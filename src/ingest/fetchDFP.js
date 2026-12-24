@@ -10,6 +10,7 @@
 require("dotenv").config();
 const AdmZip = require("adm-zip");
 const pool = require("../db/pool");
+const { toReais } = require("../utils/financials");
 
 const BASE_URL = "https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC/DFP/DADOS";
 const STATEMENTS = ["DRE", "BPA", "BPP"];
@@ -135,7 +136,7 @@ async function ingestYear(year) {
         period_end: row.DT_FIM_EXERC,
         account_code: row.CD_CONTA,
         account_description: row.DS_CONTA,
-        value: toNumber(row.VL_CONTA),
+        value: toReais(toNumber(row.VL_CONTA), row.ESCALA_MOEDA),
         raw_hash: computeHash(row.CNPJ_CIA, statementType, row.DT_REFER, row.CD_CONTA),
       });
       inserted++;
