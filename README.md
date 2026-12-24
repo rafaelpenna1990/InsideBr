@@ -58,8 +58,11 @@ insideBr-backend/
 ├── .env.example
 └── package.json
 ```
-O que vem depois
-Rodar `npm run inspect-cvm` e me mandar as colunas
-Eu escrevo o `fetchVlmo.js` completo (parser + inserção no banco)
-Testamos populando o banco com dados reais
-Conectamos o app Expo (InsideBR) nesses endpoints reais em vez do mock
+Atualização automática
+O workflow `weekly-ingest.yml` roda toda segunda e chama `POST /api/internal/ingest-all`, que executa `src/ingest/runAll.js`. Cada fonte roda isolada; só negociações, fatos relevantes e correções de ticker derrubam a rodada. O log do GitHub Actions mostra o resultado de cada fonte e os tickers que precisam de revisão.
+
+Correção de tickers
+Edite a lista em `src/db/tickerOverrides.js`. Ela é aplicada em toda atualização (ou na hora, com `npm run fix-tickers`).
+
+Rotas internas
+`/api/debug/*` e `/api/internal/*` exigem o cabeçalho `x-ingest-key` com o valor de `INGEST_SECRET`.

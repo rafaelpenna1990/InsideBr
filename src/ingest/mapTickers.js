@@ -12,6 +12,7 @@
  */
 require("dotenv").config();
 const pool = require("../db/pool");
+const { hasOverride } = require("../db/tickerOverrides");
 
 const BRAPI_TOKEN = process.env.BRAPI_TOKEN;
 
@@ -51,6 +52,9 @@ function buildIdfWeights(allNames) {
     // Palavra genérica (tipo "BANCO", "ENERGIA") pesa perto de zero.
     idf.set(word, Math.log((totalDocs + 1) / (freq + 1)) + 1);
   }
+  // Palavra que nenhuma empresa da B3 usa é a mais rara de todas. É ela que
+  // separa "RUMO MALHA SUL" (subsidiária) de "RUMO" (listada).
+  idf.unknown = Math.log(totalDocs + 1) + 1;
   return idf;
 }
 
@@ -65,7 +69,7 @@ function similarityScore(nameA, nameB, idf) {
   const union = new Set([...setA, ...setB]);
 
   for (const word of union) {
-    const weight = idf.get(word) || 1;
+    const weight = idf.get(word) || idf.unknown;
     totalWeight += weight;
     if (setA.has(word) && setB.has(word)) matchWeight += weight;
   }
@@ -92,7 +96,8 @@ async function main() {
     throw new Error("Faltando BRAPI_TOKEN no .env — pegue um grátis em https://brapi.dev/dashboard");
   }
 
-  const tickers = await fetchAllTickers();
+  // Só códigos do lote padrão: "PETR4F" é o fracionário da mesma ação.
+  const tickers = (await fetchAllTickers()).filter((t) => /^[A-Z0-9]{4}\d{1,2}$/.test(t.stock));
   const idf = buildIdfWeights(tickers.map((t) => t.name || ""));
 
   const client = await pool.connect();
@@ -105,11 +110,17 @@ async function main() {
 
   try {
     const { rows: companies } = await client.query(
-      "SELECT id, name, ticker FROM companies WHERE ticker IS NULL"
+      "SELECT id, name, cnpj, ticker FROM companies WHERE ticker IS NULL"
     );
+    // Um código (raiz de 4 letras) pertence a uma empresa só.
+    const { rows: used } = await client.query(
+      "SELECT DISTINCT LEFT(ticker, 4) AS root FROM companies WHERE ticker IS NOT NULL"
+    );
+    const usedRoots = new Set(used.map((u) => u.root));
     console.log(`\n${companies.length} empresas sem ticker ainda.`);
 
     for (const company of companies) {
+      if (hasOverride(company)) continue;
       let best = null;
       let bestScore = 0;
 
@@ -127,7 +138,9 @@ async function main() {
       const significantWordCount = normalize(company.name).split(" ").filter(Boolean).length;
       const effectiveHighConfidence = significantWordCount <= 1 ? 1.01 : HIGH_CONFIDENCE;
 
-      if (best && bestScore >= effectiveHighConfidence) {
+      const rootTaken = best && usedRoots.has(best.stock.slice(0, 4));
+      if (best && bestScore >= effectiveHighConfidence && !rootTaken) {
+        usedRoots.add(best.stock.slice(0, 4));
         await client.query("UPDATE companies SET ticker = $1 WHERE id = $2", [
           best.stock,
           company.id,

@@ -36,7 +36,7 @@ function toNumber(str) {
   return isNaN(n) ? null : n;
 }
 
-async function main() {
+async function ingest() {
   console.log(`Baixando: ${DATA_URL}`);
   const response = await fetch(DATA_URL, {
     headers: { "User-Agent": "Mozilla/5.0 (compatible; InsideBR/1.0)" },
@@ -143,11 +143,15 @@ async function main() {
 
   console.log(`\nEmpresas nossas com programa de recompra: ${matched}`);
   console.log(`Programas de empresas que não temos mapeadas: ${notFound}`);
-
-  await pool.end();
 }
 
-main().catch((err) => {
-  console.error("Erro:", err.message);
-  process.exit(1);
-});
+module.exports = { ingest };
+
+if (require.main === module) {
+  ingest()
+    .catch((err) => {
+      console.error("Erro:", err.message);
+      process.exitCode = 1;
+    })
+    .finally(() => pool.end());
+}

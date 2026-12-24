@@ -27,7 +27,7 @@ function toDate(str) {
   return str && str.length === 10 ? str : null;
 }
 
-async function main() {
+async function ingest() {
   console.log(`Baixando: ${DATA_URL}`);
   const response = await fetch(DATA_URL, {
     headers: { "User-Agent": "Mozilla/5.0 (compatible; InsideBR/1.0)" },
@@ -78,50 +78,65 @@ async function main() {
 
   console.log("Gravando acusados e tentando achar a empresa correspondente...");
   let matched = 0;
-  await pool.query("DELETE FROM sanctioning_process_accused"); // reconstrói do zero, mais simples que fazer upsert com chave composta
-  let batch = [];
-  const BATCH_SIZE = 200;
+  // Numa transação: se falhar no meio, os acusados anteriores continuam lá.
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM sanctioning_process_accused"); // reconstrói do zero, mais simples que fazer upsert com chave composta
+    let batch = [];
+    const BATCH_SIZE = 200;
 
-  async function flush() {
-    if (batch.length === 0) return;
-    const values = [];
-    const placeholders = [];
-    batch.forEach((row, i) => {
-      const base = i * 5;
-      placeholders.push(
-        `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5})`
+    async function flush() {
+      if (batch.length === 0) return;
+      const values = [];
+      const placeholders = [];
+      batch.forEach((row, i) => {
+        const base = i * 5;
+        placeholders.push(
+          `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5})`
+        );
+        values.push(row.nup, row.company_id, row.accused_name, row.situation, row.situation_date);
+      });
+      await client.query(
+        `INSERT INTO sanctioning_process_accused (nup, company_id, accused_name, situation, situation_date)
+         VALUES ${placeholders.join(", ")}`,
+        values
       );
-      values.push(row.nup, row.company_id, row.accused_name, row.situation, row.situation_date);
-    });
-    await pool.query(
-      `INSERT INTO sanctioning_process_accused (nup, company_id, accused_name, situation, situation_date)
-       VALUES ${placeholders.join(", ")}`,
-      values
-    );
-    batch = [];
-  }
+      batch = [];
+    }
 
-  for (const a of accused) {
-    const companyId = nameToId.get((a.Nome_Acusado || "").trim().toUpperCase()) || null;
-    if (companyId) matched++;
-    batch.push({
-      nup: a.NUP,
-      company_id: companyId,
-      accused_name: a.Nome_Acusado || null,
-      situation: a.Situacao || null,
-      situation_date: toDate(a.Data_Situacao),
-    });
-    if (batch.length >= BATCH_SIZE) await flush();
+    for (const a of accused) {
+      const companyId = nameToId.get((a.Nome_Acusado || "").trim().toUpperCase()) || null;
+      if (companyId) matched++;
+      batch.push({
+        nup: a.NUP,
+        company_id: companyId,
+        accused_name: a.Nome_Acusado || null,
+        situation: a.Situacao || null,
+        situation_date: toDate(a.Data_Situacao),
+      });
+      if (batch.length >= BATCH_SIZE) await flush();
+    }
+    await flush();
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
   }
-  await flush();
 
   console.log(`\nAcusados ligados a uma empresa nossa por nome exato: ${matched}`);
   console.log(`(o resto são pessoas físicas ou empresas com nome escrito diferente do nosso)`);
-
-  await pool.end();
 }
 
-main().catch((err) => {
-  console.error("Erro:", err.message);
-  process.exit(1);
-});
+module.exports = { ingest };
+
+if (require.main === module) {
+  ingest()
+    .catch((err) => {
+      console.error("Erro:", err.message);
+      process.exitCode = 1;
+    })
+    .finally(() => pool.end());
+}
