@@ -104,6 +104,10 @@ function tickerHistory(ticker) {
   return [ticker, ...RENAMES.filter((r) => r.to === ticker).map((r) => r.from)];
 }
 
+function currentTicker(ticker) {
+  return RENAMES.find((r) => r.from === ticker)?.to || ticker;
+}
+
 async function applyOverrides() {
   const client = await pool.connect();
   let changed = 0;
@@ -165,7 +169,7 @@ async function auditTickers() {
   return { duplicated: dup.rows, stale: stale.rows };
 }
 
-module.exports = { applyOverrides, auditTickers, hasOverride, tickerHistory };
+module.exports = { applyOverrides, auditTickers, hasOverride, tickerHistory, currentTicker, RENAMES };
 
 if (require.main === module) {
   applyOverrides()
