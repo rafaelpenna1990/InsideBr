@@ -17,7 +17,9 @@ function findTopLine(rows, statementType, pattern) {
 
 function summarize(rows) {
   return {
-    revenue: findTopLine(rows, "DRE", /receita/i),
+    // Holdings informam receita zero à CVM (o lucro vem das participadas):
+    // sem receita própria, melhor não mostrar a linha do que mostrar "R$ 0".
+    revenue: findTopLine(rows, "DRE", /receita/i) || null,
     // "Lucro/Prejuízo Consolidado do Período". Procurar por "resultado
     // líquido" pegava "Operações Descontinuadas", que quase sempre é zero.
     netIncome: findTopLine(rows, "DRE", /^(lucro|preju[ií]zo).*do per[ií]odo/i),
