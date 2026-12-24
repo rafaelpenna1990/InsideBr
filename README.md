@@ -58,8 +58,11 @@ insideBr-backend/
 ├── .env.example
 └── package.json
 ```
-Atualização automática
-O workflow `weekly-ingest.yml` roda toda segunda e chama `POST /api/internal/ingest-all`, que executa `src/ingest/runAll.js`. Cada fonte roda isolada; só negociações, fatos relevantes e correções de ticker derrubam a rodada. O log do GitHub Actions mostra o resultado de cada fonte e os tickers que precisam de revisão.
+Hospedagem (Railway, projeto InsideBR)
+- `insidebr`: servidor e versão web. Publica sozinho a cada mudança na `main`.
+- `atualizacao`: roda `npm run atualizar` toda segunda às 09:00 UTC (06:00 em Brasília). O log mostra o resultado de cada fonte.
+- `Postgres`: banco de dados.
+Nenhuma senha é obrigatória. Banco vazio? `npm run atualizar -- --completa` refaz tudo desde 2020 a partir da CVM e da B3.
 
 Correção de tickers
 Edite a lista em `src/db/tickerOverrides.js`. Ela é aplicada em toda atualização (ou na hora, com `npm run fix-tickers`).
@@ -72,7 +75,7 @@ O que é calculado depois de cada atualização (`src/services/`)
 - `outcomes.js`: o que a ação fez 3, 6 e 12 meses depois, contra a bolsa, e se a nota ajudou a prever.
 - `digest.js`: resumo da semana.
 - `notifications.js` e `webPush.js`: avisos pelo app nativo (Expo) e pela versão web instalada na Tela de Início. As chaves são criadas sozinhas e ficam no banco.
-- `explainEvents.js`: fatos relevantes em português simples, por IA. Só roda com `ANTHROPIC_API_KEY`.
+- `explainEvents.js`: fatos relevantes em português simples, por IA. Só roda com `ANTHROPIC_API_KEY`. Os 20 primeiros ficam em rascunho até a liberação com `npm run resumos -- liberar`.
 
 Páginas públicas
 `/acoes`, `/acao/PETR4`, `/sitemap.xml` e `/robots.txt` (`src/pages/publicPages.js`).
@@ -80,5 +83,5 @@ Páginas públicas
 Variáveis opcionais
 - `ANTHROPIC_API_KEY`: liga os fatos relevantes explicados. O uso é cobrado na conta da Anthropic.
 - `EXPLAIN_MAX_PER_RUN`: teto de documentos lidos por atualização (padrão 120).
-- `ANTHROPIC_MODEL`: modelo usado (padrão `claude-haiku-5-5`).
+- `EXPLAIN_MODEL` (padrão `claude-sonnet-5-6`) escreve e `EXPLAIN_CHECK_MODEL` (padrão `claude-haiku-5-5`) confere.
 - `PUBLIC_URL`: endereço do site, se um dia houver domínio próprio.

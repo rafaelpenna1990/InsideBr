@@ -9,7 +9,7 @@ const { currentTicker } = require("../db/tickerOverrides");
 const { summarize } = require("../utils/financials");
 const { formatCompactBRL, formatDate, formatNumber, formatPercent, roleLabel } = require("../utils/format");
 
-const BASE_URL = (process.env.PUBLIC_URL || "https://insidebr.onrender.com").replace(/\/$/, "");
+const BASE_URL = (process.env.PUBLIC_URL || "https://insidebr-production.up.railway.app").replace(/\/$/, "");
 
 const esc = (value) =>
   String(value ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);

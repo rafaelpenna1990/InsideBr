@@ -26,6 +26,8 @@
     "ingest": "node src/ingest/fetchVlmo.js",
     "map-tickers": "node src/ingest/mapTickers.js",
     "fix-tickers": "node src/db/tickerOverrides.js",
+    "atualizar": "node src/ingest/cli.js",
+    "resumos": "node src/ingest/resumos.js",
     "test": "node --test",
     "migrate": "node src/db/migrate.js"
   },
@@ -36,10 +38,11 @@
     "express": "^4.19.2",
     "fast-xml-parser": "^4.5.0",
     "pg": "^8.12.0",
+    "unpdf": "^3.1.0",
     "unzipper": "^0.12.3",
     "web-push": "^4.0.0"
   },
   "engines": {
-    "node": ">=18"
+    "node": "22.x"
   }
 }

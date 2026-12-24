@@ -37,8 +37,31 @@ async function ingestYears(ingestYear, now = new Date()) {
   return notes.join("; ") || undefined;
 }
 
-function buildSteps(startedAt, notify, { priceYears = [], financialYears = [] } = {}) {
-  const byYear = (mod) => () => ingestYears(require(mod).ingestYear, startedAt);
+// Banco vazio: carrega todos os anos de cada fonte. Ano que a CVM não
+// publica (404) é anotado e não derruba os outros.
+const FIRST_YEAR = 2020;
+async function ingestAllYears(ingestYear, now) {
+  const notes = [];
+  for (let year = FIRST_YEAR; year <= now.getUTCFullYear(); year++) {
+    try {
+      await ingestYear(year);
+    } catch (err) {
+      if (!isNotPublished(err)) throw err;
+      notes.push(`${year} não publicado`);
+    }
+  }
+  return notes.join("; ") || "todos os anos";
+}
+
+function buildSteps(startedAt, notify, { priceYears = [], financialYears = [], full = false } = {}) {
+  const byYear = (mod) => () =>
+    (full ? ingestAllYears : ingestYears)(require(mod).ingestYear, startedAt);
+  if (full) {
+    for (let y = FIRST_YEAR; y <= startedAt.getUTCFullYear(); y++) {
+      priceYears = [...priceYears, y];
+      if (y < startedAt.getUTCFullYear()) financialYears = [...financialYears, y];
+    }
+  }
   const steps = [
     { name: "Negociações de insiders", critical: true, run: byYear("./fetchVlmo") },
     {
@@ -55,7 +78,7 @@ function buildSteps(startedAt, notify, { priceYears = [], financialYears = [] } 
     },
     // Logo depois do essencial, pra uma fonte lenta não atrasar o aviso.
     { name: "Notificações", run: () => notify(startedAt) },
-    { name: "Preços da B3", run: () => require("./fetchCotahist").updateRecent() },
+    ...(full ? [] : [{ name: "Preços da B3", run: () => require("./fetchCotahist").updateRecent() }]),
     { name: "Posições dos insiders", run: byYear("./fetchVlmoPositions") },
     { name: "Programas de recompra", run: () => require("./fetchRecompraCVM").ingest() },
     { name: "Processos sancionadores", run: () => require("./fetchSancionador").ingest() },
@@ -145,7 +168,7 @@ function start(notify, reload) {
   };
   const current = status;
 
-  (async () => {
+  current.done = (async () => {
     try {
       const results = await runSteps(buildSteps(startedAt, notify, reload), (r) => current.steps.push(r));
       current.success = results.every((r) => r.ok || !r.critical);
@@ -172,4 +195,17 @@ function start(notify, reload) {
   return current.runId;
 }
 
-module.exports = { start, getStatus, yearsToIngest, ingestYears, runSteps };
+// Uma rodada do começo ao fim, com o resultado de cada fonte no log.
+async function runAndWait(notify, reload) {
+  start(notify, reload);
+  await status.done;
+  for (const s of status.steps) {
+    console.log(`${s.ok ? "OK    " : "FALHA "} ${s.name} (${s.seconds}s) ${s.note || ""}`);
+  }
+  for (const d of status.tickers?.duplicated || []) {
+    console.log(`Ticker repetido: ${d.ticker}: ${d.companies.join(" | ")}`);
+  }
+  return status.success;
+}
+
+module.exports = { start, runAndWait, getStatus, yearsToIngest, ingestYears, runSteps };
