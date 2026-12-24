@@ -1,7 +1,7 @@
 require("dotenv").config();
 const express = require("express");
 const pool = require("./db/pool");
-const { tickerHistory } = require("./db/tickerOverrides");
+const { tickerHistory, currentTicker, RENAMES } = require("./db/tickerOverrides");
 const ingestRunner = require("./ingest/runAll");
 
 const app = express();
@@ -231,6 +231,11 @@ app.get("/api/market/news", async (req, res) => {
   }
 });
 
+// Trocas de código na B3, pro app atualizar os favoritos salvos no aparelho.
+app.get("/api/ticker-renames", (req, res) => {
+  res.json(RENAMES.map(({ from, to }) => ({ from, to })));
+});
+
 app.get("/api/companies/by-ticker/:ticker", async (req, res) => {
   try {
     const result = await pool.query(
@@ -241,7 +246,7 @@ app.get("/api/companies/by-ticker/:ticker", async (req, res) => {
         AND EXISTS (SELECT 1 FROM transactions t WHERE t.company_id = c.id)
       LIMIT 1
       `,
-      [req.params.ticker]
+      [currentTicker(req.params.ticker)]
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ status: "não encontrado" });
@@ -848,7 +853,7 @@ app.get("/api/debug/columns/:table", async (req, res) => {
 });
 
 app.post("/api/push-tokens/:token/preferences", async (req, res) => {
-  const { newEvent, multiInsider, minScore, minValue } = req.body || {};
+  const { newEvent, multiInsider, attentionSignal, minScore, minValue } = req.body || {};
   try {
     const result = await pool.query(
       `
@@ -857,7 +862,7 @@ app.post("/api/push-tokens/:token/preferences", async (req, res) => {
       WHERE expo_push_token = $2
       RETURNING id
       `,
-      [JSON.stringify({ newEvent, multiInsider, minScore, minValue }), req.params.token]
+      [JSON.stringify({ newEvent, multiInsider, attentionSignal, minScore, minValue }), req.params.token]
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ status: "erro", message: "token não registrado" });
@@ -890,7 +895,7 @@ app.post("/api/push-tokens/:token/watchlist", async (req, res) => {
     try {
       await client.query("BEGIN");
       await client.query("DELETE FROM watchlist_subscriptions WHERE push_token_id = $1", [tokenId]);
-      for (const ticker of tickers) {
+      for (const ticker of tickers.map(currentTicker)) {
         await client.query(
           "INSERT INTO watchlist_subscriptions (push_token_id, ticker) VALUES ($1, $2) ON CONFLICT DO NOTHING",
           [tokenId, ticker]

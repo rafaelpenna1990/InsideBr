@@ -47,3 +47,9 @@ test("cotações: aceita empresa em recuperação, recusa fracionário e opção
   assert.equal(isStockQuote(line("96", "020")), false);
   assert.equal(isStockQuote(line("78", "070")), false);
 });
+
+test("código antigo vira o atual; os outros ficam como estão", () => {
+  const { currentTicker } = require("../src/db/tickerOverrides");
+  assert.equal(currentTicker("EMBR3"), "EMBJ3");
+  assert.equal(currentTicker("PETR4"), "PETR4");
+});
