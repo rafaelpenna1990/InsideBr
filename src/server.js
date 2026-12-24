@@ -59,6 +59,8 @@ app.use(
   })
 );
 
+app.use("/fonts", express.static(path.join(__dirname, "..", "public", "fonts"), { maxAge: "30d" }));
+
 app.get("/", (req, res) => {
   res.json({ status: "InsideBR API rodando" });
 });
@@ -1979,12 +1981,12 @@ app.get("/privacy", (req, res) => {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>InsideBR — Política de Privacidade</title>
 <style>
-  body { background:#010815; color:#F4F7F5; font-family: -apple-system, Segoe UI, Roboto, Arial, sans-serif; max-width: 720px; margin: 0 auto; padding: 32px 20px 80px; line-height: 1.6; }
+  body { background:#FFFFFF; color:#0C1B33; font-family: -apple-system, Segoe UI, Roboto, Arial, sans-serif; max-width: 720px; margin: 0 auto; padding: 32px 20px 80px; line-height: 1.6; }
   h1 { font-size: 26px; font-weight: 800; }
-  h2 { font-size: 18px; font-weight: 700; margin-top: 36px; color: #08B77A; }
-  p, li { color: #D6DBD6; font-size: 15px; }
-  a { color: #08B77A; }
-  .updated { color: #8C9A94; font-size: 13px; margin-bottom: 32px; }
+  h2 { font-size: 18px; font-weight: 700; margin-top: 36px; color: #0C1B33; }
+  p, li { color: #2F3B4F; font-size: 15px; }
+  a { color: #0C1B33; }
+  .updated { color: #5E697B; font-size: 13px; margin-bottom: 32px; }
 </style>
 </head>
 <body>

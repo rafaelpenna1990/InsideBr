@@ -171,7 +171,7 @@ function buildConclusion({ scores, attention, controller, tradesThrough, windowD
   const top = Math.max(buy.score, sell.score);
   const side = buy.score >= sell.score ? "compras" : "vendas";
   if (top >= 55) {
-    return { level: "alto", title: `Sim: ${side} de insiders bem fora do comum`, reasons: [...reasons, ...controllerNotes] };
+    return { level: "alto", title: `${side[0].toUpperCase()}${side.slice(1)} de insiders bem fora do comum`, reasons: [...reasons, ...controllerNotes] };
   }
   if (attention) {
     return { level: "medio", title: "Vale olhar: vendas acima do normal no ano", reasons: [...reasons, ...controllerNotes] };
