@@ -40,6 +40,25 @@ const REAL_TRADE_MOVEMENT_TYPES = new Set([
 // subscrição e a bagunça de valores únicos de séries de emissão.
 const VALID_ASSET_CLASSES = new Set(["ON", "PN", "PNA", "PNB", "PNC"]);
 
+// O formulário traz também negociações com ações da controladora e das
+// controladas ("Tipo_Empresa"). Uma compra de ITUB4 aparece no formulário de
+// várias empresas do grupo. Só conta como compra ou venda da empresa o que é
+// ação dela; o resto fica guardado como "outra" e não entra em conta nenhuma.
+function operationTypeFor(row) {
+  if (row.Tipo_Empresa && row.Tipo_Empresa.trim() !== "Companhia") return "outra";
+  return row.Tipo_Operacao === "Crédito" ? "buy" : "sell";
+}
+
+// Aplica a mesma regra ao que foi gravado antes dela existir.
+async function reclassifyGroupTrades() {
+  const { rowCount } = await pool.query(`
+    UPDATE transactions SET operation_type = 'outra'
+    WHERE operation_type IN ('buy','sell')
+      AND COALESCE(NULLIF(TRIM(raw_data->>'Tipo_Empresa'), ''), 'Companhia') <> 'Companhia'
+  `);
+  return `${rowCount} reclassificada(s)`;
+}
+
 function parseNumber(str) {
   if (!str || str.trim() === "") return null;
   // Os arquivos da CVM já usam ponto decimal padrão (ex: "7.7200000000"),
@@ -172,7 +191,7 @@ async function ingestYear(year) {
         companyCache.set(row.CNPJ_Companhia, companyId);
       }
 
-      const operationType = row.Tipo_Operacao === "Crédito" ? "buy" : "sell";
+      const operationType = operationTypeFor(row);
       const quantity = parseNumber(row.Quantidade);
       const unitPrice = parseNumber(row.Preco_Unitario);
       const volume = parseNumber(row.Volume);
@@ -227,7 +246,7 @@ async function main() {
   }
 }
 
-module.exports = { ingestYear };
+module.exports = { ingestYear, operationTypeFor, reclassifyGroupTrades };
 
 // Só roda sozinho quando chamado direto via terminal (npm run ingest) —
 // quando outro módulo faz require() disso (tipo o endpoint automático),

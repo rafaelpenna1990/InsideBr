@@ -5,6 +5,22 @@ const pool = require("./db/pool");
 const { tickerHistory, currentTicker, RENAMES } = require("./db/tickerOverrides");
 const ingestRunner = require("./ingest/runAll");
 const { summarize } = require("./utils/financials");
+const { formatCompactBRL, formatNumber } = require("./utils/format");
+const { computeScore } = require("./services/score");
+const {
+  getDataDates,
+  getFreeFloatShares,
+  getCompanyScores,
+  getSellAttention,
+  getConclusion,
+} = require("./services/insights");
+const { categorizeEvent } = require("./services/eventCategory");
+const { getCompanyOutcomes, getGeneralOutcomes } = require("./services/outcomes");
+const { getLatestDigest } = require("./services/digest");
+const { sendWatchlistNotifications } = require("./services/notifications");
+const webPush = require("./services/webPush");
+const publicPages = require("./pages/publicPages");
+const { migrate } = require("./db/migrate");
 
 const app = express();
 app.use(express.json());
@@ -60,6 +76,7 @@ app.get("/api/transactions/recent", async (req, res) => {
       SELECT t.*, c.name AS company_name, c.cnpj, c.ticker
       FROM transactions t
       JOIN companies c ON c.id = t.company_id
+      WHERE t.operation_type IN ('buy','sell')
       ORDER BY t.transaction_date DESC NULLS LAST, t.id DESC
       LIMIT 50
     `);
@@ -396,272 +413,6 @@ app.get("/api/companies/search", async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────
-// INSIDER RADAR — detecta atividade incomum de compra e calcula
-// um "InsideBR Score" (0-100) medindo o quão fora do padrão está
-// a movimentação. O score mede ATIVIDADE, não probabilidade de
-// alta — importante deixar isso claro em qualquer lugar que exibe.
-// ─────────────────────────────────────────────────────────────
-// ─────────────────────────────────────────────────────────────
-// INSIDER RADAR / SCORE — mede o quão relevante e fora do padrão
-// está a atividade de compra ou venda, NUNCA previsão de preço.
-//
-// 5 pilares:
-//  1. Valor relativo (30 pts) — % do free float negociado no período,
-//     quando temos esse dado (via Formulário de Referência da CVM).
-//     Sem free float pra essa empresa, cai pro fallback de R$ absoluto,
-//     deixando claro na explicação qual dos dois foi usado.
-//  2. Diversidade de cargos (25 pts) — proxy pra "insiders distintos".
-//     A CVM não dá nome individual no dado aberto que usamos, só
-//     categoria (Diretor, Conselho, Controlador...) — usamos isso
-//     honestamente, sem fingir que é contagem de pessoas.
-//  3. Concentração temporal (15 pts) — várias operações numa janela
-//     curta pesa mais que a mesma quantidade espalhada.
-//  4. Comparação histórica (20 pts) — vs. a MEDIANA mensal histórica
-//     da própria empresa (mediana é mais robusta que média a outliers).
-//  5. Qualidade dos dados (10 pts) — penaliza quando a fonte não
-//     informou o valor da operação (acontece às vezes na CVM).
-// ─────────────────────────────────────────────────────────────
-function computeExplainableScore({ recentTx, historicalMonthly, windowDays, freeFloatShares }) {
-  const recentValue = recentTx.reduce((sum, t) => sum + t.value, 0);
-  const recentShares = recentTx.reduce((sum, t) => sum + (t.quantity || 0), 0);
-  const distinctRoles = new Set(recentTx.map((t) => t.roleCategory).filter(Boolean)).size;
-  const txCount = recentTx.length;
-  const validValueCount = recentTx.filter((t) => t.value > 0).length;
-
-  const hasHistory = historicalMonthly.length >= 3; // menos de 3 meses = histórico insuficiente
-  const sortedHist = [...historicalMonthly].filter((v) => v > 0).sort((a, b) => a - b);
-  const median = sortedHist.length ? sortedHist[Math.floor(sortedHist.length / 2)] : 0;
-
-  // Pilar 1 — Valor relativo (30 pts)
-  let p1 = 0;
-  let percentOfFloat = null;
-  let valueDetail;
-  if (freeFloatShares && freeFloatShares > 0 && recentShares > 0) {
-    percentOfFloat = (recentShares / freeFloatShares) * 100;
-    // 1% do free float negociado por insiders em poucas semanas já é
-    // bastante incomum — usamos isso como teto pra pontuação máxima.
-    p1 = Math.min(percentOfFloat / 1, 1) * 30;
-    valueDetail = `${percentOfFloat.toFixed(3)}% do free float (${recentShares.toLocaleString("pt-BR")} ações) negociadas no período.`;
-  } else {
-    p1 = Math.min(recentValue / 5_000_000, 1) * 30;
-    valueDetail = `R$ ${recentValue.toLocaleString("pt-BR")} no período (sem dado de free float pra essa empresa — usando valor absoluto como alternativa).`;
-  }
-
-  // Pilar 2 — Diversidade de cargos (25 pts)
-  const p2 = Math.min(distinctRoles / 4, 1) * 25;
-
-  // Pilar 3 — Concentração temporal (15 pts)
-  let p3 = 0;
-  let concentrationDetail = "Menos de 2 operações no período — não dá pra avaliar concentração.";
-  if (txCount >= 2) {
-    const dates = recentTx.map((t) => new Date(t.date).getTime());
-    const spanDays = (Math.max(...dates) - Math.min(...dates)) / 86400000;
-    const ratio = 1 - Math.min(spanDays / windowDays, 1);
-    p3 = ratio * 15;
-    concentrationDetail = `${txCount} operações em ${spanDays.toFixed(0)} dia(s), dentro da janela de ${windowDays} dias analisada.`;
-  }
-
-  // Pilar 4 — Comparação histórica (20 pts)
-  let p4 = 0;
-  let historyDetail;
-  if (!hasHistory) {
-    historyDetail = "Histórico insuficiente (menos de 3 meses de dados) pra essa empresa — pilar não pontuado.";
-  } else if (median <= 0) {
-    p4 = recentValue > 0 ? 20 : 0;
-    historyDetail = "Sem mediana histórica válida — comparação limitada.";
-  } else {
-    const multiplier = recentValue / median;
-    p4 = Math.min(multiplier / 5, 1) * 20;
-    historyDetail = `${multiplier.toFixed(1)}× a mediana histórica mensal dessa empresa.`;
-  }
-
-  // Pilar 5 — Qualidade dos dados (10 pts)
-  let p5 = 10;
-  let qualityDetail = "Sem operações recentes pra avaliar.";
-  if (txCount > 0) {
-    const completeness = validValueCount / txCount;
-    p5 = completeness * 10;
-    qualityDetail =
-      validValueCount === txCount
-        ? "Todas as operações do período têm valor informado pela fonte."
-        : `${txCount - validValueCount} de ${txCount} operação(ões) sem valor informado pela CVM.`;
-  }
-
-  const score = Math.round(p1 + p2 + p3 + p4 + p5);
-
-  let relevance = "Baixa relevância";
-  if (score >= 75) relevance = "Relevância muito alta";
-  else if (score >= 55) relevance = "Alta relevância";
-  else if (score >= 30) relevance = "Relevância moderada";
-
-  const breakdown = [
-    {
-      key: "valor",
-      label: percentOfFloat != null ? "Valor relativo (% do free float)" : "Valor da movimentação",
-      points: Math.round(p1),
-      max: 30,
-      detail: valueDetail,
-    },
-    {
-      key: "cargos",
-      label: "Diversidade de cargos",
-      points: Math.round(p2),
-      max: 25,
-      detail: `${distinctRoles} categoria(s) de cargo distinta(s) (proxy — CVM não informa nome individual).`,
-    },
-    {
-      key: "concentracao",
-      label: "Concentração temporal",
-      points: Math.round(p3),
-      max: 15,
-      detail: concentrationDetail,
-    },
-    {
-      key: "historico",
-      label: "Comparação histórica",
-      points: Math.round(p4),
-      max: 20,
-      detail: historyDetail,
-    },
-    {
-      key: "qualidade",
-      label: "Qualidade dos dados",
-      points: Math.round(p5),
-      max: 10,
-      detail: qualityDetail,
-    },
-  ];
-
-  let explanation;
-  if (txCount === 0) {
-    explanation =
-      "Sem operações registradas nesse período. O score reflete a ausência de atividade recente, não um evento negativo.";
-  } else {
-    const historyPart = median > 0 ? `, ${(recentValue / median).toFixed(1)}× a mediana histórica da empresa` : "";
-    const valuePart =
-      percentOfFloat != null
-        ? `${percentOfFloat.toFixed(2)}% do free float`
-        : `R$ ${recentValue.toLocaleString("pt-BR")}`;
-    explanation = `Score ${score}/100 (${relevance.toLowerCase()}) porque ${distinctRoles} categoria(s) de cargo movimentaram ${valuePart} em ${windowDays} dias${historyPart} (não inclui o acionista controlador). Isso não é recomendação de investimento.`;
-  }
-
-  return {
-    score,
-    relevance,
-    breakdown,
-    explanation,
-    hasRecentActivity: txCount > 0,
-    historySufficient: hasHistory,
-    distinctRoles,
-    recentValue,
-    percentOfFloat,
-    multiplier: median > 0 ? recentValue / median : null,
-  };
-}
-
-// ─────────────────────────────────────────────────────────────
-// RANKING — empresas e categorias de cargo com mais atividade de
-// insider (compra), no período pedido (padrão: histórico completo).
-// ─────────────────────────────────────────────────────────────
-// Busca o free float mais recente de cada empresa (uma linha por
-// empresa, a mais atual) — usado pelo Pilar 1 do score.
-async function getFreeFloatShares(companyIds) {
-  const map = new Map();
-  if (companyIds.length === 0) return map;
-
-  const result = await pool.query(
-    `
-    SELECT DISTINCT ON (company_id) company_id, free_float_shares
-    FROM capital_structure
-    WHERE company_id = ANY($1::int[]) AND free_float_shares IS NOT NULL
-    ORDER BY company_id, reference_date DESC
-    `,
-    [companyIds]
-  );
-  for (const r of result.rows) {
-    map.set(r.company_id, Number(r.free_float_shares) || null);
-  }
-  return map;
-}
-
-// Calcula o score de COMPRA (janela fixa de 21 dias, pra bater com o
-// resto do app) pra um lote de empresas de uma vez — evita N+1 query
-// quando o feed tem dezenas de empresas diferentes na mesma página.
-// Calcula os scores de COMPRA e VENDA (janela de 21 dias) pra um lote
-// de empresas de uma vez. Exclui o "Controlador ou Vinculado" — mesmo
-// motivo do sinal de Atenção: um bloco bilionário do controlador é um
-// evento diferente de um executivo negociando a própria posição, e
-// misturar os dois distorce a comparação com o histórico da empresa.
-async function getCompanyScores(companyIds) {
-  const scores = new Map(); // company_id -> { buy: result, sell: result }
-  if (companyIds.length === 0) return scores;
-
-  const recentResult = await pool.query(
-    `
-    SELECT company_id, operation_type, role_category, total_value, quantity, transaction_date
-    FROM transactions
-    WHERE operation_type IN ('buy', 'sell')
-      AND company_id = ANY($1::int[])
-      AND transaction_date >= ((SELECT MAX(transaction_date) FROM transactions) - 21)
-      AND role_category != 'Controlador ou Vinculado'
-    `,
-    [companyIds]
-  );
-  const txByCompanyType = new Map(); // "companyId-type" -> [...]
-  for (const r of recentResult.rows) {
-    const key = `${r.company_id}-${r.operation_type}`;
-    if (!txByCompanyType.has(key)) txByCompanyType.set(key, []);
-    txByCompanyType.get(key).push({
-      roleCategory: r.role_category,
-      value: Number(r.total_value) || 0,
-      quantity: Number(r.quantity) || 0,
-      date: r.transaction_date,
-    });
-  }
-
-  const historicalResult = await pool.query(
-    `
-    SELECT company_id, operation_type, DATE_TRUNC('month', transaction_date) AS month,
-           SUM(total_value) AS month_value
-    FROM transactions
-    WHERE operation_type IN ('buy', 'sell')
-      AND company_id = ANY($1::int[])
-      AND role_category != 'Controlador ou Vinculado'
-    GROUP BY company_id, operation_type, DATE_TRUNC('month', transaction_date)
-    `,
-    [companyIds]
-  );
-  const histByCompanyType = new Map();
-  for (const r of historicalResult.rows) {
-    const key = `${r.company_id}-${r.operation_type}`;
-    if (!histByCompanyType.has(key)) histByCompanyType.set(key, []);
-    histByCompanyType.get(key).push(Number(r.month_value) || 0);
-  }
-
-  const freeFloatByCompany = await getFreeFloatShares(companyIds);
-
-  for (const id of companyIds) {
-    const entry = {};
-    for (const opType of ["buy", "sell"]) {
-      const key = `${id}-${opType}`;
-      entry[opType] = computeExplainableScore({
-        recentTx: txByCompanyType.get(key) || [],
-        historicalMonthly: histByCompanyType.get(key) || [],
-        windowDays: 21,
-        freeFloatShares: freeFloatByCompany.get(id) || null,
-      });
-    }
-    scores.set(id, entry);
-  }
-  return scores;
-}
-
-// ─────────────────────────────────────────────────────────────
-// FEED UNIFICADO — junta negociações de insiders (compra/venda) e
-// fatos relevantes numa lista só, com filtro e ordenação. É o que
-// alimenta a tela Radar (tela inicial do app).
-// ─────────────────────────────────────────────────────────────
-// ─────────────────────────────────────────────────────────────
 // PUSH NOTIFICATIONS — estrutura de dados pronta pra receber o
 // token do dispositivo. IMPORTANTE: isso só GUARDA o token — ainda
 // NÃO existe nenhuma rotina que decide quando disparar uma
@@ -930,194 +681,52 @@ app.post("/api/push-tokens/:token/watchlist", async (req, res) => {
   }
 });
 
-// Roda depois de cada ingestão automática — avisa por push só quem
-// segue uma empresa que teve negociação ou fato relevante NOVO nessa
-// rodada (created_at >= o início dessa ingestão), E cujas preferências
-// de alerta batem com o que mudou (tipo de evento, score mínimo, etc).
-async function sendWatchlistNotifications(since) {
-  const newTx = await pool.query(
-    `
-    SELECT c.ticker, c.id AS company_id, t.role_category, COUNT(*) AS count
-    FROM transactions t
-    JOIN companies c ON c.id = t.company_id
-    WHERE t.created_at >= $1 AND t.operation_type IN ('buy','sell')
-    GROUP BY c.ticker, c.id, t.role_category
-    `,
-    [since]
-  );
-  const newEvents = await pool.query(
-    `
-    SELECT c.ticker, c.id AS company_id, COUNT(*) AS count
-    FROM corporate_events e
-    JOIN companies c ON c.id = e.company_id
-    WHERE e.created_at >= $1
-    GROUP BY c.ticker, c.id
-    `,
-    [since]
-  );
-
-  // ticker -> { companyId, txCount, distinctRolesChanged, eventCount }
-  const changedTickers = new Map();
-  for (const r of newTx.rows) {
-    const entry = changedTickers.get(r.ticker) || {
-      companyId: r.company_id,
-      txCount: 0,
-      rolesChanged: new Set(),
-      eventCount: 0,
-    };
-    entry.txCount += Number(r.count);
-    if (r.role_category) entry.rolesChanged.add(r.role_category);
-    changedTickers.set(r.ticker, entry);
-  }
-  for (const r of newEvents.rows) {
-    const entry = changedTickers.get(r.ticker) || {
-      companyId: r.company_id,
-      txCount: 0,
-      rolesChanged: new Set(),
-      eventCount: 0,
-    };
-    entry.eventCount += Number(r.count);
-    changedTickers.set(r.ticker, entry);
-  }
-
-  if (changedTickers.size === 0) {
-    console.log("[auto-ingest] Nenhuma mudança nova pra notificar.");
-    return;
-  }
-
-  const tickers = [...changedTickers.keys()];
-  const companyIds = [...changedTickers.values()].map((v) => v.companyId);
-
-  // Sinal de Atenção (venda acima do padrão histórico DA PRÓPRIA empresa,
-  // sem contar o controlador) — mesma lógica do Painel de Sinais e do
-  // filtro "Atenção" do Radar, agora reaproveitada pra decidir notificação.
-  const attentionByCompany = new Map();
-  for (const companyId of companyIds) {
-    const recentResult = await pool.query(
-      `
-      SELECT
-        SUM(CASE WHEN operation_type = 'buy' THEN total_value ELSE 0 END) AS bought,
-        SUM(CASE WHEN operation_type = 'sell' THEN total_value ELSE 0 END) AS sold
-      FROM transactions
-      WHERE company_id = $1
-        AND transaction_date >= ((SELECT MAX(transaction_date) FROM transactions) - INTERVAL '12 months')
-        AND role_category != 'Controlador ou Vinculado'
-      `,
-      [companyId]
-    );
-    const bought = Number(recentResult.rows[0].bought) || 0;
-    const sold = Number(recentResult.rows[0].sold) || 0;
-    const netValue = bought - sold;
-    if (netValue >= 0) continue;
-
-    const monthlyResult = await pool.query(
-      `
-      SELECT SUM(CASE WHEN operation_type = 'buy' THEN total_value ELSE -total_value END) AS net_month
-      FROM transactions
-      WHERE company_id = $1
-        AND transaction_date IS NOT NULL
-        AND role_category != 'Controlador ou Vinculado'
-      GROUP BY DATE_TRUNC('month', transaction_date)
-      `,
-      [companyId]
-    );
-    const monthlyNets = monthlyResult.rows
-      .map((r) => Math.abs(Number(r.net_month) || 0))
-      .filter((v) => v > 0)
-      .sort((a, b) => a - b);
-    if (monthlyNets.length < 6) continue; // histórico insuficiente
-
-    const medianMonthly = monthlyNets[Math.floor(monthlyNets.length / 2)];
-    if (medianMonthly <= 0) continue;
-
-    const multiplier = Math.abs(netValue) / (medianMonthly * 12);
-    if (multiplier >= 2) {
-      attentionByCompany.set(companyId, { multiplier: Math.round(multiplier * 10) / 10, netValue });
-    }
-  }
-
-  const subsResult = await pool.query(
-    `
-    SELECT ws.ticker, pt.expo_push_token, pt.alert_preferences
-    FROM watchlist_subscriptions ws
-    JOIN push_tokens pt ON pt.id = ws.push_token_id
-    WHERE ws.ticker = ANY($1::text[])
-    `,
-    [tickers]
-  );
-
-  if (subsResult.rows.length === 0) {
-    console.log("[auto-ingest] Ninguém segue as empresas que mudaram — nada a notificar.");
-    return;
-  }
-
-  const messages = [];
-  for (const r of subsResult.rows) {
-    const change = changedTickers.get(r.ticker);
-    const attention = attentionByCompany.get(change.companyId);
-    const prefs = r.alert_preferences || {};
-
-    const hasNewEvent = change.eventCount > 0;
-    const hasMultiInsider = change.rolesChanged.size >= 2;
-    const hasAttention = Boolean(attention);
-
-    // Preferências, com default sensato caso a coluna venha vazia
-    const wantsNewEvent = prefs.newEvent !== false;
-    const wantsMultiInsider = prefs.multiInsider !== false;
-    const wantsAttention = prefs.attentionSignal !== false;
-
-    const matchesEvent = hasNewEvent && wantsNewEvent;
-    const matchesMultiInsider = hasMultiInsider && wantsMultiInsider;
-    const matchesAttention = hasAttention && wantsAttention;
-
-    const shouldNotify = matchesEvent || matchesMultiInsider || matchesAttention;
-    if (!shouldNotify) continue;
-
-    // Explica o "porquê" na própria notificação — prioriza o motivo mais
-    // forte (Atenção > múltiplos insiders > novo evento) em vez de só
-    // contar quantas negociações aconteceram.
-    let body;
-    if (matchesAttention) {
-      body = `Venda de insider está ${attention.multiplier}× acima do padrão histórico dessa empresa. Isso não é recomendação de investimento.`;
-    } else if (matchesMultiInsider) {
-      body = `${change.rolesChanged.size} categorias de cargo diferentes negociaram essa semana — sinal de cluster. Isso não é recomendação de investimento.`;
-    } else {
-      const parts = [];
-      if (change.txCount > 0) parts.push(`${change.txCount} negociação(ões) de insider`);
-      if (change.eventCount > 0) parts.push(`${change.eventCount} fato(s) relevante(s)`);
-      body = `${parts.join(" e ")} desde a última atualização. Isso não é recomendação de investimento.`;
-    }
-
-    messages.push({
-      to: r.expo_push_token,
-      sound: "default",
-      title: `Nova movimentação em ${r.ticker}`,
-      body,
-      data: { ticker: r.ticker },
-    });
-  }
-
-  if (messages.length === 0) {
-    console.log("[auto-ingest] Ninguém tinha preferência batendo com as mudanças — nada enviado.");
-    return;
-  }
-
-  console.log(`[auto-ingest] Enviando ${messages.length} notificação(ões) push...`);
+// ─────────────────────────────────────────────────────────────
+// AVISOS NA VERSÃO WEB — o app manda o endereço que o navegador gerou, a
+// lista de empresas e as preferências. Quem envia é services/notifications.
+// ─────────────────────────────────────────────────────────────
+app.get("/api/web-push/key", async (req, res) => {
   try {
-    const response = await fetch("https://exp.host/--/api/v2/push/send", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(messages),
-    });
-    if (!response.ok) {
-      console.error(`[auto-ingest] Falha ao enviar notificações — status ${response.status}`);
-    } else {
-      console.log("[auto-ingest] Notificações enviadas.");
-    }
+    res.json({ publicKey: (await webPush.getKeys()).publicKey });
   } catch (err) {
-    console.error("[auto-ingest] Erro enviando notificações:", err.message);
+    res.status(500).json({ status: "erro", message: err.message });
   }
-}
+});
+
+app.post("/api/web-push/subscribe", async (req, res) => {
+  try {
+    const ok = await webPush.saveSubscription(req.body || {});
+    if (!ok) return res.status(400).json({ status: "erro", message: "inscrição inválida" });
+    res.json({ status: "ok" });
+  } catch (err) {
+    res.status(500).json({ status: "erro", message: err.message });
+  }
+});
+
+app.post("/api/web-push/unsubscribe", async (req, res) => {
+  try {
+    await webPush.removeSubscription(req.body?.endpoint);
+    res.json({ status: "ok" });
+  } catch (err) {
+    res.status(500).json({ status: "erro", message: err.message });
+  }
+});
+
+app.get("/api/digest/latest", async (req, res) => {
+  try {
+    res.json(await getLatestDigest());
+  } catch (err) {
+    res.status(500).json({ status: "erro", message: err.message });
+  }
+});
+
+app.get("/api/data-dates", async (req, res) => {
+  try {
+    res.json(await getDataDates());
+  } catch (err) {
+    res.status(500).json({ status: "erro", message: err.message });
+  }
+});
 
 const feedCache = new Map();
 const FEED_CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutos — bate com o polling do app
@@ -1129,15 +738,24 @@ app.get("/api/feed", async (req, res) => {
     // Só "to" = até aquele dia. Os dois iguais = um dia único.
     const from = req.query.from || null;
     const to = req.query.to || null;
-    const type = req.query.type || "all"; // all | buy | sell | evento
+    const type = req.query.type || "all"; // all | trades | buy | sell | evento
+    // Só estas empresas (ex.: as seguidas), sem depender de estarem entre
+    // os itens mais recentes do feed geral.
+    const tickers = String(req.query.tickers || "")
+      .toUpperCase()
+      .split(",")
+      .filter((t) => /^[A-Z0-9]{4,8}$/.test(t))
+      .slice(0, 200)
+      .map(currentTicker);
+    if (req.query.tickers && tickers.length === 0) return res.json({ items: [], total: 0, hasMore: false });
     const sort = req.query.sort || "recent"; // recent | score | value | insiders | impact
-    const limit = Math.min(Number(req.query.limit) || 30, 100);
+    const limit = Math.min(Number(req.query.limit) || 30, req.query.tickers ? 500 : 100);
     const offset = Number(req.query.offset) || 0;
 
     // O dado só muda de verdade uma vez por semana (ingestão automática)
     // — cachear por alguns minutos evita recalcular tudo (incluindo os
     // scores de compra e venda de cada empresa) a cada rolagem/refresh.
-    const cacheKey = `${from}|${to}|${type}|${sort}|${limit}|${offset}`;
+    const cacheKey = `${from}|${to}|${type}|${sort}|${limit}|${offset}|${tickers.join(",")}`;
     const cached = feedCache.get(cacheKey);
     if (cached && Date.now() - cached.fetchedAt < FEED_CACHE_TTL_MS) {
       return res.json(cached.data);
@@ -1160,6 +778,15 @@ app.get("/api/feed", async (req, res) => {
         txParams.push(to);
         txConditions.push(`t.transaction_date <= $${txParams.length}::date`);
       }
+      if (tickers.length > 0) {
+        txParams.push(tickers);
+        txConditions.push(`c.ticker = ANY($${txParams.length}::text[])`);
+        // Só o último mês com movimento de cada uma. Sem isso, uma empresa que
+        // negocia muito tomaria o lugar das outras.
+        txConditions.push(`t.transaction_date >= (
+          SELECT MAX(x.transaction_date) - 31 FROM transactions x
+          WHERE x.company_id = t.company_id AND x.operation_type IN ('buy','sell'))`);
+      }
       if (txOperationFilter) {
         txParams.push(txOperationFilter);
         txConditions.push(`t.operation_type = $${txParams.length}`);
@@ -1175,7 +802,7 @@ app.get("/api/feed", async (req, res) => {
         JOIN companies c ON c.id = t.company_id
         WHERE ${txConditions.join(" AND ")}
         ORDER BY t.transaction_date DESC NULLS LAST, t.id DESC
-        LIMIT 500
+        LIMIT ${tickers.length > 0 ? 2000 : 500}
         `,
         txParams
       );
@@ -1195,24 +822,29 @@ app.get("/api/feed", async (req, res) => {
         eventConditions.push(`e.filed_date <= $${eventParams.length}::date`);
       }
 
+      if (tickers.length > 0) {
+        eventParams.push(tickers);
+        eventConditions.push(`c.ticker = ANY($${eventParams.length}::text[])`);
+        eventConditions.push(`e.filed_date >= (
+          SELECT MAX(x.filed_date) - 31 FROM corporate_events x WHERE x.company_id = e.company_id)`);
+      }
+
       const eventResult = await pool.query(
         `
-        SELECT e.id, e.company_id, e.subject, e.filed_date, e.document_url,
+        SELECT e.id, e.company_id, e.subject, e.filed_date, e.document_url, e.explanation,
                c.ticker, c.name AS company_name, c.cnpj
         FROM corporate_events e
         JOIN companies c ON c.id = e.company_id
         WHERE ${eventConditions.join(" AND ")}
         ORDER BY e.filed_date DESC NULLS LAST, e.id DESC
-        LIMIT 500
+        LIMIT ${tickers.length > 0 ? 2000 : 500}
         `,
         eventParams
       );
       eventRows = eventResult.rows;
     }
 
-    const companyIds = [
-      ...new Set([...txRows.map((r) => r.company_id), ...eventRows.map((r) => r.company_id)]),
-    ];
+    const companyIds = [...new Set(txRows.map((r) => r.company_id))];
     const scores = await getCompanyScores(companyIds);
 
     const txItems = txRows.map((r) => {
@@ -1234,32 +866,32 @@ app.get("/api/feed", async (req, res) => {
       };
     });
 
-    const eventItems = eventRows.map((r) => {
-      // Fato relevante não tem "direção" — mostra o maior dos dois scores
-      // (compra ou venda), o que estiver mais fora do padrão no momento.
-      const pair = scores.get(r.company_id);
-      const s =
-        pair && (pair.buy?.score ?? -1) >= (pair.sell?.score ?? -1) ? pair.buy : pair?.sell;
-      return {
-        id: `ev-${r.id}`,
-        type: "evento",
-        ticker: r.ticker,
-        companyName: r.company_name,
-        cnpj: r.cnpj,
-        subject: r.subject,
-        documentUrl: r.document_url,
-        filedDate: r.filed_date,
-        score: s ? s.score : null,
-        relevance: s ? s.relevance : null,
-        distinctRoles: s ? s.distinctRoles : null,
-        multiplier: s ? s.multiplier : null,
-      };
-    });
+    // Fato relevante não tem nota: o score mede negociação de insider.
+    const eventItems = eventRows.map((r) => ({
+      id: `ev-${r.id}`,
+      type: "evento",
+      ticker: r.ticker,
+      companyName: r.company_name,
+      cnpj: r.cnpj,
+      subject: r.subject,
+      category: categorizeEvent(r.subject),
+      explanation: r.explanation,
+      documentUrl: r.document_url,
+      filedDate: r.filed_date,
+      score: null,
+      relevance: null,
+      distinctRoles: null,
+      multiplier: null,
+    }));
 
     let items = [...txItems, ...eventItems];
 
+    // filedDate de negociação é só o dia 1º do mês de referência. Pra ordenar
+    // por data vale o dia da operação; no mesmo dia, a nota maior primeiro.
+    const when = (i) => new Date((i.type === "evento" ? i.filedDate : i.transactionDate) || 0).getTime();
     const sorters = {
-      recent: (a, b) => new Date(b.filedDate || 0) - new Date(a.filedDate || 0),
+      recent: (a, b) =>
+        when(b) - when(a) || (b.score ?? -1) - (a.score ?? -1) || (b.value ?? 0) - (a.value ?? 0),
       score: (a, b) => (b.score ?? -1) - (a.score ?? -1),
       value: (a, b) => (b.value ?? -1) - (a.value ?? -1),
       insiders: (a, b) => (b.distinctRoles ?? -1) - (a.distinctRoles ?? -1),
@@ -1284,16 +916,15 @@ app.get("/api/feed", async (req, res) => {
     const total = items.length;
     const page = items.slice(offset, offset + limit);
 
-    const lastCheckedResult = await pool.query(
-      `SELECT last_checked_at, last_success FROM ingest_status WHERE id = 1`
-    );
-    const lastChecked = lastCheckedResult.rows[0]?.last_checked_at || null;
+    const dates = await getDataDates();
 
     const payload = {
       items: page,
       total,
       hasMore: offset + limit < total,
-      lastUpdate: lastChecked,
+      lastUpdate: dates.lastChecked,
+      tradesThrough: dates.tradesThrough,
+      eventsThrough: dates.eventsThrough,
     };
     feedCache.set(cacheKey, { data: payload, fetchedAt: Date.now() });
     res.json(payload);
@@ -1343,7 +974,7 @@ app.get("/api/ranking/roles", async (req, res) => {
         COUNT(*) AS transaction_count,
         COUNT(DISTINCT company_id) AS distinct_companies
       FROM transactions
-      WHERE role_category IS NOT NULL AND role_category != ''
+      WHERE role_category IS NOT NULL AND role_category != '' AND operation_type IN ('buy','sell')
         ${dateFilter}
       GROUP BY role_category, operation_type
       ORDER BY total_value DESC
@@ -1387,7 +1018,8 @@ function cacheMiddleware(req, res, next) {
   }
   const originalJson = res.json.bind(res);
   res.json = (body) => {
-    genericCache.set(key, { data: body, fetchedAt: Date.now() });
+    // Erro não fica guardado: senão "tentar de novo" repete a falha.
+    if (res.statusCode < 400) genericCache.set(key, { data: body, fetchedAt: Date.now() });
     return originalJson(body);
   };
   next();
@@ -1449,7 +1081,7 @@ app.get("/api/radar", async (req, res) => {
       `
       SELECT company_id, role_category, total_value, quantity, transaction_date
       FROM transactions
-      WHERE operation_type = 'buy'
+      WHERE operation_type = 'buy' AND role_category IS DISTINCT FROM 'Controlador ou Vinculado'
         AND transaction_date >= ((SELECT MAX(transaction_date) FROM transactions) - $1::int)
       `,
       [windowDays]
@@ -1475,6 +1107,7 @@ app.get("/api/radar", async (req, res) => {
       SELECT company_id, DATE_TRUNC('month', transaction_date) AS month, SUM(total_value) AS month_value
       FROM transactions
       WHERE operation_type = 'buy' AND company_id = ANY($1::int[])
+        AND role_category IS DISTINCT FROM 'Controlador ou Vinculado'
       GROUP BY company_id, DATE_TRUNC('month', transaction_date)
       `,
       [companyIds]
@@ -1508,7 +1141,7 @@ app.get("/api/radar", async (req, res) => {
         const recentTx = txByCompany.get(companyId);
         const historicalMonthly = historicalByCompany.get(companyId) || [];
 
-        const result = computeExplainableScore({
+        const result = computeScore({
           recentTx,
           historicalMonthly,
           windowDays,
@@ -1545,56 +1178,6 @@ app.get("/api/radar", async (req, res) => {
     res.status(500).json({ status: "erro", message: err.message });
   }
 });
-
-// Categoriza um fato relevante pelo texto do assunto — heurística
-// simples por palavra-chave, não é garantido 100% preciso, mas dá
-// uma visão útil sem precisar de nova fonte de dado.
-function categorizeEvent(subject) {
-  const s = (subject || "").toLowerCase();
-  // A CVM usa "aquisição de ações de emissão da própria companhia" como
-  // termo formal pra recompra — precisa checar isso ANTES do M&A genérico,
-  // senão a palavra "aquisição" faz cair na categoria errada.
-  if (
-    s.includes("recompra") ||
-    s.includes("emissão da própria") ||
-    s.includes("própria emissão") ||
-    s.includes("ações em tesouraria")
-  )
-    return "Recompra";
-  if (
-    s.includes("aquisição") ||
-    s.includes("fusão") ||
-    s.includes("incorporação") ||
-    s.includes("cisão")
-  )
-    return "Aquisição/M&A";
-  if (s.includes("controlador") || s.includes("acordo de acionistas") || s.includes("controle"))
-    return "Controle";
-  if (
-    s.includes("emissão") ||
-    s.includes("follow-on") ||
-    s.includes("oferta pública") ||
-    s.includes("subscrição") ||
-    s.includes("debênture")
-  )
-    return "Emissão/Dívida";
-  if (s.includes("dividendo") || s.includes("jcp") || s.includes("juros sobre capital"))
-    return "Remuneração";
-  if (s.includes("resultado") || s.includes("lucro") || s.includes("balanço"))
-    return "Resultado";
-  return "Outro";
-}
-
-// Mesmo formato compacto usado no app (R$22.2B, R$20.3M, R$25.77K) —
-// usado aqui pros textos que o backend já monta prontos.
-function formatCompactBRLServer(value) {
-  const abs = Math.abs(value);
-  const sign = value < 0 ? "-" : "";
-  if (abs >= 1_000_000_000) return `${sign}R$${(abs / 1_000_000_000).toFixed(1)}B`;
-  if (abs >= 1_000_000) return `${sign}R$${(abs / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `${sign}R$${(abs / 1_000).toFixed(2)}K`;
-  return `${sign}R$${abs.toFixed(0)}`;
-}
 
 // ─────────────────────────────────────────────────────────────
 // EMPRESAS EM ATENÇÃO — mesma lógica do Painel de Sinais
@@ -1803,76 +1386,15 @@ app.get("/api/companies/:cnpj/buyback-events", cacheMiddleware, async (req, res)
 
 app.get("/api/companies-with-attention", async (req, res) => {
   try {
-    const recentResult = await pool.query(
-      `
-      SELECT company_id,
-        SUM(CASE WHEN operation_type = 'buy' THEN total_value ELSE 0 END) AS bought,
-        SUM(CASE WHEN operation_type = 'sell' THEN total_value ELSE 0 END) AS sold
-      FROM transactions
-      WHERE transaction_date >= ((SELECT MAX(transaction_date) FROM transactions) - INTERVAL '12 months')
-        AND role_category != 'Controlador ou Vinculado'
-      GROUP BY company_id
-      `
+    const attention = await getSellAttention();
+    const { rows } = await pool.query(
+      "SELECT id, ticker, name FROM companies WHERE id = ANY($1::int[]) AND ticker IS NOT NULL",
+      [[...attention.keys()]]
     );
-
-    if (recentResult.rows.length === 0) return res.json({ tickers: [] });
-
-    const companyIds = recentResult.rows.map((r) => r.company_id);
-
-    const monthlyResult = await pool.query(
-      `
-      SELECT company_id, DATE_TRUNC('month', transaction_date) AS month,
-        SUM(CASE WHEN operation_type = 'buy' THEN total_value ELSE -total_value END) AS net_month
-      FROM transactions
-      WHERE company_id = ANY($1::int[])
-        AND transaction_date IS NOT NULL
-        AND role_category != 'Controlador ou Vinculado'
-      GROUP BY company_id, DATE_TRUNC('month', transaction_date)
-      `,
-      [companyIds]
-    );
-    const monthlyByCompany = new Map();
-    for (const r of monthlyResult.rows) {
-      if (!monthlyByCompany.has(r.company_id)) monthlyByCompany.set(r.company_id, []);
-      monthlyByCompany.get(r.company_id).push(Math.abs(Number(r.net_month) || 0));
-    }
-
-    const companiesResult = await pool.query(
-      `SELECT id, ticker, name FROM companies WHERE id = ANY($1::int[]) AND ticker IS NOT NULL`,
-      [companyIds]
-    );
-    const companyById = new Map(companiesResult.rows.map((c) => [c.id, c]));
-
-    const attention = [];
-    for (const r of recentResult.rows) {
-      const company = companyById.get(r.company_id);
-      if (!company) continue;
-
-      const bought = Number(r.bought) || 0;
-      const sold = Number(r.sold) || 0;
-      const netValue = bought - sold;
-      if (netValue >= 0) continue; // só "atenção" faz sentido pra venda acima do padrão
-
-      const monthlyNets = (monthlyByCompany.get(r.company_id) || []).filter((v) => v > 0);
-      if (monthlyNets.length < 6) continue; // histórico insuficiente pra comparar
-
-      const sorted = [...monthlyNets].sort((a, b) => a - b);
-      const medianMonthly = sorted[Math.floor(sorted.length / 2)];
-      if (medianMonthly <= 0) continue;
-
-      const multiplier = Math.abs(netValue) / (medianMonthly * 12);
-      if (multiplier >= 2) {
-        attention.push({
-          ticker: company.ticker,
-          companyName: company.name,
-          multiplier: Math.round(multiplier * 10) / 10,
-          netValue,
-        });
-      }
-    }
-
-    attention.sort((a, b) => b.multiplier - a.multiplier);
-    res.json({ tickers: attention });
+    const tickers = rows
+      .map((c) => ({ ticker: c.ticker, companyName: c.name, ...attention.get(c.id) }))
+      .sort((a, b) => b.multiplier - a.multiplier);
+    res.json({ tickers });
   } catch (err) {
     res.status(500).json({ status: "erro", message: err.message });
   }
@@ -1935,7 +1457,7 @@ app.get("/api/companies/:cnpj/signals-panel", cacheMiddleware, async (req, res) 
         `
         SELECT
           DATE_TRUNC('month', transaction_date) AS month,
-          SUM(CASE WHEN operation_type = 'buy' THEN total_value ELSE -total_value END) AS net_month
+          SUM(CASE operation_type WHEN 'buy' THEN total_value WHEN 'sell' THEN -total_value ELSE 0 END) AS net_month
         FROM transactions
         WHERE company_id = $1
           AND transaction_date IS NOT NULL
@@ -1961,13 +1483,13 @@ app.get("/api/companies/:cnpj/signals-panel", cacheMiddleware, async (req, res) 
         comparisonText = " Histórico insuficiente pra comparar.";
       } else if (netValue >= 0) {
         status = "positivo";
-        comparisonText = ` ${multiplier.toFixed(1)}× o padrão mensal da empresa.`;
+        comparisonText = ` É ${formatNumber(multiplier, 1)} vezes o ritmo normal da empresa.`;
       } else if (multiplier >= 2) {
         status = "atencao"; // venda bem acima do padrão normal dessa empresa específica
-        comparisonText = ` ${multiplier.toFixed(1)}× acima do padrão mensal da empresa.`;
+        comparisonText = ` É ${formatNumber(multiplier, 1)} vezes o ritmo normal da empresa.`;
       } else {
         status = "neutro"; // venda, mas dentro do padrão normal dessa empresa
-        comparisonText = ` ${multiplier.toFixed(1)}× do padrão mensal, dentro do normal.`;
+        comparisonText = " Dentro do ritmo normal da empresa.";
       }
 
       // Busca as maiores transações do período pra explicar o "porquê"
@@ -1977,6 +1499,7 @@ app.get("/api/companies/:cnpj/signals-panel", cacheMiddleware, async (req, res) 
         SELECT operation_type, total_value, quantity, transaction_date, role_category
         FROM transactions
         WHERE company_id = $1
+          AND operation_type IN ('buy','sell')
           AND transaction_date >= ((SELECT MAX(transaction_date) FROM transactions) - INTERVAL '12 months')
           AND role_category != 'Controlador ou Vinculado'
         ORDER BY total_value DESC NULLS LAST
@@ -1990,8 +1513,8 @@ app.get("/api/companies/:cnpj/signals-panel", cacheMiddleware, async (req, res) 
         status,
         headline:
           (netValue >= 0
-            ? `Saldo acumulado (12 meses): compra líquida de ${formatCompactBRLServer(netValue)}${netQty !== 0 ? ` (${netQty.toLocaleString("pt-BR")} ações)` : ""}.`
-            : `Saldo acumulado (12 meses): venda líquida de ${formatCompactBRLServer(Math.abs(netValue))}${netQty !== 0 ? ` (${Math.abs(netQty).toLocaleString("pt-BR")} ações)` : ""}.`) +
+            ? `Saldo acumulado (12 meses): compra líquida de ${formatCompactBRL(netValue)}${netQty !== 0 ? ` (${netQty.toLocaleString("pt-BR")} ações)` : ""}.`
+            : `Saldo acumulado (12 meses): venda líquida de ${formatCompactBRL(Math.abs(netValue))}${netQty !== 0 ? ` (${Math.abs(netQty).toLocaleString("pt-BR")} ações)` : ""}.`) +
           comparisonText +
           " Não inclui o acionista controlador, que é medido à parte.",
         detail: {
@@ -2099,8 +1622,8 @@ app.get("/api/companies/:cnpj/signals-panel", cacheMiddleware, async (req, res) 
         if (Math.abs(diff) >= 0.5) {
           trendText =
             diff > 0
-              ? ` (subiu ${diff.toFixed(1)}pp no último ano)`
-              : ` (caiu ${Math.abs(diff).toFixed(1)}pp no último ano)`;
+              ? ` (subiu ${formatNumber(diff, 1)} pontos no último ano)`
+              : ` (caiu ${formatNumber(Math.abs(diff), 1)} pontos no último ano)`;
         }
 
         if (!hasHistory) {
@@ -2108,7 +1631,7 @@ app.get("/api/companies/:cnpj/signals-panel", cacheMiddleware, async (req, res) 
           comparisonText = " Histórico insuficiente pra comparar.";
         } else if (diff < 0 && medianDiff > 0 && Math.abs(diff) >= medianDiff * 2) {
           status = "atencao"; // queda bem maior que a variação normal dessa empresa
-          comparisonText = ` ${(Math.abs(diff) / medianDiff).toFixed(1)}× a variação anual típica.`;
+          comparisonText = ` É ${formatNumber(Math.abs(diff) / medianDiff, 1)} vezes a variação anual típica.`;
         } else if (diff < 0 && medianDiff === 0 && Math.abs(diff) >= 1) {
           status = "atencao"; // empresa historicamente estável, qualquer queda chama atenção
           comparisonText = " Foge do padrão de free float estável dessa empresa.";
@@ -2121,7 +1644,7 @@ app.get("/api/companies/:cnpj/signals-panel", cacheMiddleware, async (req, res) 
       signals.push({
         category: "Estrutura Acionária",
         status,
-        headline: `Free float atual: ${current.toFixed(2)}%${trendText}.${comparisonText}`,
+        headline: `Free float atual: ${formatNumber(current, 2)}%${trendText}.${comparisonText}`,
         detail: {
           current,
           currentDate: rows[rows.length - 1].reference_date,
@@ -2226,7 +1749,7 @@ app.get("/api/companies/:cnpj/capital-timeline", cacheMiddleware, async (req, re
         COUNT(*) AS count,
         SUM(total_value) AS total_value
       FROM transactions
-      WHERE company_id = $1 AND transaction_date IS NOT NULL
+      WHERE company_id = $1 AND transaction_date IS NOT NULL AND operation_type IN ('buy','sell')
       GROUP BY EXTRACT(YEAR FROM transaction_date), operation_type
       `,
       [companyId]
@@ -2303,7 +1826,7 @@ app.get("/api/companies/:cnpj/net-position", cacheMiddleware, async (req, res) =
         SUM(CASE WHEN operation_type = 'buy' THEN total_value ELSE 0 END) AS bought,
         SUM(CASE WHEN operation_type = 'sell' THEN total_value ELSE 0 END) AS sold
       FROM transactions
-      WHERE company_id = $1 AND transaction_date IS NOT NULL
+      WHERE company_id = $1 AND transaction_date IS NOT NULL AND operation_type IN ('buy','sell')
       GROUP BY DATE_TRUNC('month', transaction_date)
       ORDER BY month ASC
       `,
@@ -2333,68 +1856,37 @@ app.get("/api/companies/:cnpj/net-position", cacheMiddleware, async (req, res) =
 
 app.get("/api/companies/:cnpj/score", cacheMiddleware, async (req, res) => {
   try {
-    const windowDays = Number(req.query.days) || 21;
-
-    const companyResult = await pool.query(
-      "SELECT id, name, ticker, cnpj FROM companies WHERE cnpj = $1",
-      [req.params.cnpj]
-    );
-    if (companyResult.rows.length === 0) {
-      return res.status(404).json({ status: "não encontrado" });
-    }
-    const company = companyResult.rows[0];
-
-    const freeFloatMap = await getFreeFloatShares([company.id]);
-    const freeFloatShares = freeFloatMap.get(company.id) || null;
-
-    async function computeForOperation(operationType) {
-      const recentResult = await pool.query(
-        `
-        SELECT role_category, total_value, quantity, transaction_date
-        FROM transactions
-        WHERE company_id = $1
-          AND operation_type = $2
-          AND transaction_date >= (
-            (SELECT MAX(transaction_date) FROM transactions) - $3::int
-          )
-          AND role_category != 'Controlador ou Vinculado'
-        `,
-        [company.id, operationType, windowDays]
-      );
-      const recentTx = recentResult.rows.map((r) => ({
-        roleCategory: r.role_category,
-        value: Number(r.total_value) || 0,
-        quantity: Number(r.quantity) || 0,
-        date: r.transaction_date,
-      }));
-
-      const historicalResult = await pool.query(
-        `
-        SELECT SUM(total_value) AS month_value
-        FROM transactions
-        WHERE operation_type = $1 AND company_id = $2
-          AND role_category != 'Controlador ou Vinculado'
-        GROUP BY DATE_TRUNC('month', transaction_date)
-        `,
-        [operationType, company.id]
-      );
-      const historicalMonthly = historicalResult.rows.map((r) => Number(r.month_value) || 0);
-
-      return computeExplainableScore({ recentTx, historicalMonthly, windowDays, freeFloatShares });
-    }
-
-    const [buy, sell] = await Promise.all([
-      computeForOperation("buy"),
-      computeForOperation("sell"),
+    const { rows } = await pool.query("SELECT id, name, ticker FROM companies WHERE cnpj = $1", [
+      req.params.cnpj,
     ]);
-
+    if (rows.length === 0) return res.status(404).json({ status: "não encontrado" });
+    const company = rows[0];
+    const { scores, ...conclusion } = await getConclusion(company.id);
     res.json({
       ticker: company.ticker,
       companyName: company.name,
-      windowDays,
-      buy,
-      sell,
+      windowDays: 21,
+      ...scores,
+      conclusion,
     });
+  } catch (err) {
+    res.status(500).json({ status: "erro", message: err.message });
+  }
+});
+
+app.get("/api/companies/:cnpj/outcomes", cacheMiddleware, async (req, res) => {
+  try {
+    const { rows } = await pool.query("SELECT id FROM companies WHERE cnpj = $1", [req.params.cnpj]);
+    if (rows.length === 0) return res.status(404).json({ status: "não encontrado" });
+    res.json(await getCompanyOutcomes(rows[0].id));
+  } catch (err) {
+    res.status(500).json({ status: "erro", message: err.message });
+  }
+});
+
+app.get("/api/outcomes", cacheMiddleware, async (req, res) => {
+  try {
+    res.json(await getGeneralOutcomes());
   } catch (err) {
     res.status(500).json({ status: "erro", message: err.message });
   }
@@ -2408,6 +1900,7 @@ app.get("/api/stats", async (req, res) => {
         COUNT(*) AS total,
         SUM(total_value) AS valor_total
       FROM transactions
+      WHERE operation_type IN ('buy','sell')
       GROUP BY operation_type
     `);
 
@@ -2438,8 +1931,8 @@ app.get("/api/companies/:cnpj/transactions", cacheMiddleware, async (req, res) =
       SELECT t.*, c.name AS company_name, c.cnpj, c.ticker
       FROM transactions t
       JOIN companies c ON c.id = t.company_id
-      WHERE c.cnpj = $1
-      ORDER BY t.filed_date DESC NULLS LAST, t.id DESC
+      WHERE c.cnpj = $1 AND t.operation_type IN ('buy','sell')
+      ORDER BY t.transaction_date DESC NULLS LAST, t.id DESC
       LIMIT 100
       `,
       [req.params.cnpj]
@@ -2496,7 +1989,7 @@ app.get("/privacy", (req, res) => {
 </head>
 <body>
   <h1>Política de Privacidade do InsideBR</h1>
-  <p class="updated">Última atualização: 22 de setembro de 2026</p>
+  <p class="updated">Última atualização: 24 de dezembro de 2026</p>
 
   <p>O InsideBR é um aplicativo que agrega e organiza dados públicos sobre negociações de
   insiders (diretores, conselheiros e acionistas controladores) e informações financeiras
@@ -2512,15 +2005,15 @@ app.get("/privacy", (req, res) => {
 
   <h2>O que o InsideBR coleta</h2>
   <ul>
-    <li><strong>Token de notificação push</strong> (se você ativar notificações): um
-    identificador técnico do seu dispositivo, gerado pelo Expo/Apple/Google, usado
-    exclusivamente para enviar os alertas que você configurar dentro do app. Esse token não
-    contém informação pessoal e não é vinculado ao seu nome ou e-mail.</li>
+    <li><strong>Identificador de notificação</strong> (se você ativar os avisos): um
+    código técnico do seu dispositivo ou navegador, gerado por Expo, Apple, Google, Mozilla
+    ou Microsoft, usado exclusivamente para enviar os alertas que você configurar. Ele não
+    é vinculado ao seu nome ou e-mail.</li>
     <li><strong>Lista de empresas que você segue</strong> (favoritos): armazenada vinculada
-    ao token do seu dispositivo, usada só pra mostrar suas empresas favoritas e decidir
+    a esse identificador (só se você ativar os avisos), usada só pra mostrar suas empresas favoritas e decidir
     quando te avisar sobre elas.</li>
     <li><strong>Preferências de alerta</strong>: quais tipos de evento você quer ser
-    avisado (novo evento, cluster de insiders, sinal de atenção).</li>
+    avisado (novo evento, vários cargos negociando, sinal de atenção, resumo semanal).</li>
   </ul>
 
   <h2>Dados de mercado exibidos no app</h2>
@@ -2532,7 +2025,9 @@ app.get("/privacy", (req, res) => {
 
   <h2>Terceiros envolvidos</h2>
   <ul>
-    <li><strong>Expo/Apple/Google</strong>: infraestrutura de envio de notificações push.</li>
+    <li><strong>Expo, Apple, Google, Mozilla e Microsoft</strong>: entrega das notificações.</li>
+    <li><strong>Anthropic</strong>: quando o app mostra um resumo de fato relevante feito por
+    IA, ela recebeu só o documento público da CVM, nada sobre você.</li>
     <li><strong>brapi.dev</strong>: provedor de cotações de mercado em tempo real.</li>
     <li><strong>Render</strong>: hospedagem do nosso servidor e banco de dados.</li>
   </ul>
@@ -2541,8 +2036,9 @@ app.get("/privacy", (req, res) => {
 
   <h2>Seus direitos</h2>
   <p>Como não coletamos dado pessoal identificável, não há perfil de usuário pra acessar,
-  corrigir ou excluir. Se quiser parar de receber notificações, basta desativar isso nas
-  configurações do app ou do seu celular — isso remove o token associado.</p>
+  corrigir ou excluir. Para parar de receber notificações, desative os avisos nas
+  configurações do app. Na versão web, isso apaga o identificador e a lista de empresas
+  ligada a ele.</p>
 
   <h2>Não é recomendação de investimento</h2>
   <p>O InsideBR é uma ferramenta informativa. Nenhum conteúdo do app — score, sinal, alerta
@@ -2560,7 +2056,15 @@ app.get("/privacy", (req, res) => {
 </html>`);
 });
 
+publicPages.register(app);
+
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-  console.log(`InsideBR API rodando em http://localhost:${PORT}`);
-});
+// Cria tabelas e colunas novas antes de atender. Se o banco falhar aqui, o
+// servidor sobe assim mesmo: as rotas antigas continuam funcionando.
+migrate()
+  .catch((err) => console.error("[migração]", err.message))
+  .finally(() => {
+    app.listen(PORT, () => {
+      console.log(`InsideBR API rodando em http://localhost:${PORT}`);
+    });
+  });

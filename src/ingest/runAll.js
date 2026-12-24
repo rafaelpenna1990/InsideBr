@@ -41,6 +41,11 @@ function buildSteps(startedAt, notify, { priceYears = [], financialYears = [] } 
   const byYear = (mod) => () => ingestYears(require(mod).ingestYear, startedAt);
   const steps = [
     { name: "Negociações de insiders", critical: true, run: byYear("./fetchVlmo") },
+    {
+      name: "Negociações de outras empresas do grupo",
+      critical: true,
+      run: () => require("./fetchVlmo").reclassifyGroupTrades(),
+    },
     { name: "Fatos relevantes", critical: true, run: byYear("./fetchEvents") },
     { name: "Mapeamento de tickers", run: () => require("./mapTickers").runMapping() },
     {
@@ -69,6 +74,8 @@ function buildSteps(startedAt, notify, { priceYears = [], financialYears = [] } 
       run: () => require("./fetchDFP").ingestYear(year),
     });
   }
+  // Usa os preços, então vem depois deles.
+  steps.push({ name: "O que aconteceu depois", run: () => require("../services/outcomes").rebuild() });
   // Balanço anual muda pouco e é o arquivo mais pesado: 1ª semana do mês.
   if (startedAt.getUTCDate() <= 7) {
     steps.push({
@@ -86,6 +93,21 @@ function buildSteps(startedAt, notify, { priceYears = [], financialYears = [] } 
       },
     });
   }
+  // Por último: o resumo aproveita as explicações, e uma IA lenta não
+  // atrasa os dados.
+  const explain = require("../services/explainEvents");
+  if (explain.isEnabled()) {
+    steps.push({ name: "Fatos relevantes explicados", run: () => explain.explainNewEvents() });
+  }
+  steps.push({
+    name: "Resumo da semana",
+    run: async () => {
+      const digest = await require("../services/digest").createDigest(startedAt);
+      if (!digest) return "nada novo pra resumir";
+      const sent = await require("../services/notifications").sendDigestNotification(digest);
+      return `${digest.items.length} itens, ${sent} avisos`;
+    },
+  });
   return steps;
 }
 
