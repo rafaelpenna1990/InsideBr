@@ -1,0 +1,40 @@
+name: Resumos por IA
+
+on:
+  workflow_dispatch:
+    inputs:
+      acao:
+        description: "gerar = escrever rascunhos; mostrar = ver; liberar = publicar no app; esconder = tirar do app"
+        type: choice
+        options: [mostrar, gerar, liberar, esconder]
+        default: mostrar
+      reprovar:
+        description: "Ao liberar: números (id) dos resumos reprovados, separados por espaço"
+        required: false
+
+permissions: {}
+
+jobs:
+  resumos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      API: https://insidebr.onrender.com
+      KEY: ${{ secrets.INGEST_SECRET }}
+      ACAO: ${{ inputs.acao }}
+      REPROVAR: ${{ inputs.reprovar }}
+    steps:
+      - run: |
+          set -euo pipefail
+          curl "$API/api/health/db" -fsS --max-time 90 --retry 5 --retry-delay 15 --retry-all-errors >/dev/null
+          ver() { curl "$API/api/internal/explanations" -H "x-ingest-key: $KEY" -fsS --max-time 60 --retry 3 --retry-all-errors; }
+          if [ "$ACAO" != "mostrar" ]; then
+            body=$(jq -nc --arg a "$ACAO" --arg r "$REPROVAR" '{action: $a, reject: [$r | scan("[0-9]+") | tonumber]}')
+            curl -X POST "$API/api/internal/explanations" -H "x-ingest-key: $KEY" -H "Content-Type: application/json" \
+              -d "$body" -sS --fail-with-body --max-time 90; echo
+          fi
+          if [ "$ACAO" = "gerar" ]; then
+            for _ in $(seq 1 120); do sleep 20; [ "$(ver | jq -r .running)" = "false" ] && break; done
+          fi
+          ver | jq -r '"Chave: \(.enabled)  Liberado: \(.published)  Última rodada: \(.note // "-")",
+            (.items[] | "\n[\(.id)] \(.ticker) \(.filed_date[0:10]) \(.subject)\n\(.document_url)\n\(.draft // "-")\n=> \(if .problem then "BARRADO: \(.problem)" else "aprovado" end)")'

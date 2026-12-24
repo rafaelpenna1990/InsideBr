@@ -5,7 +5,7 @@ const { buildConclusion } = require("../src/services/insights");
 const { isSplit, summarizeRows } = require("../src/services/outcomes");
 const { messagesForWatchlist } = require("../src/services/notifications");
 const { isPushEndpoint, cleanTickers } = require("../src/services/webPush");
-const { parseExplanation } = require("../src/services/explainEvents");
+const { missingNumbers } = require("../src/services/numberCheck");
 const { operationTypeFor } = require("../src/ingest/fetchVlmo");
 const { formatCompactBRL, formatPercent } = require("../src/utils/format");
 
@@ -84,10 +84,13 @@ test("só aceita endereço de serviço de push conhecido", () => {
   assert.deepEqual(cleanTickers(["PETR4", "PETR4", "x'; DROP", 3]), ["PETR4"]);
 });
 
-test("explicação da IA fora do formato é descartada", () => {
-  assert.equal(parseExplanation("1. A empresa vendeu X.\n2. Recebe R$ 10.\n\n3. Falta o Cade.").split("\n").length, 3);
-  assert.equal(parseExplanation("2026 foi o ano da venda.\nMuda pouco.\nNada pendente.").startsWith("2026"), true);
-  assert.equal(parseExplanation("ILEGIVEL"), null);
+test("número que não está no documento é barrado", () => {
+  const doc = "Em 18 de dezembro de 2026, a Companhia vendeu ativos por R$ 1.284.500,00, equivalentes a 12,5% do capital. Prazo de 30 dias.";
+  assert.deepEqual(missingNumbers("Vendeu por R$ 1.284.500,00 (12,5%) em 18/12/2026.", doc), []);
+  assert.deepEqual(missingNumbers("Vendeu por cerca de R$ 1,3 milhão.", doc), []);
+  assert.deepEqual(missingNumbers("Vendeu por R$ 1,4 milhão, 13% do capital.", doc), ["1,4", "13"]);
+  assert.deepEqual(missingNumbers("São R$ 500 milhões.", "valor de R$ 500.000.000,00"), []);
+  assert.deepEqual(missingNumbers("São R$ 500 mil.", "valor de R$ 500.000.000,00"), ["500"]);
 });
 
 test("valores em português", () => {

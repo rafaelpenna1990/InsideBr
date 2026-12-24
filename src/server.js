@@ -19,6 +19,7 @@ const { getCompanyOutcomes, getGeneralOutcomes } = require("./services/outcomes"
 const { getLatestDigest } = require("./services/digest");
 const { sendWatchlistNotifications } = require("./services/notifications");
 const webPush = require("./services/webPush");
+const explainEvents = require("./services/explainEvents");
 const publicPages = require("./pages/publicPages");
 const { migrate } = require("./db/migrate");
 
@@ -988,7 +989,7 @@ app.get("/api/ranking/roles", async (req, res) => {
 app.get("/api/events/recent", async (req, res) => {
   try {
     const result = await pool.query(`
-      SELECT e.*, c.name AS company_name, c.ticker, c.cnpj
+      SELECT e.id, e.company_id, e.subject, e.reference_date, e.filed_date, e.document_url, e.explanation, c.name AS company_name, c.ticker, c.cnpj
       FROM corporate_events e
       JOIN companies c ON c.id = e.company_id
       WHERE c.ticker IS NOT NULL
@@ -1029,7 +1030,7 @@ app.get("/api/companies/:cnpj/events", cacheMiddleware, async (req, res) => {
   try {
     const result = await pool.query(
       `
-      SELECT e.*, c.name AS company_name, c.ticker, c.cnpj
+      SELECT e.id, e.company_id, e.subject, e.reference_date, e.filed_date, e.document_url, e.explanation, c.name AS company_name, c.ticker, c.cnpj
       FROM corporate_events e
       JOIN companies c ON c.id = e.company_id
       WHERE c.cnpj = $1
@@ -1069,6 +1070,33 @@ app.post("/api/internal/ingest-all", requireInternalKey, (req, res) => {
 // mantém o servidor acordado enquanto a atualização roda.
 app.get("/api/internal/ingest-status", requireInternalKey, (req, res) => {
   res.json(ingestRunner.getStatus());
+});
+
+// Conferência dos resumos por IA antes de aparecerem no app.
+app.get("/api/internal/explanations", requireInternalKey, async (req, res) => {
+  try {
+    res.json(await explainEvents.review());
+  } catch (err) {
+    res.status(500).json({ status: "erro", message: err.message });
+  }
+});
+
+app.post("/api/internal/explanations", requireInternalKey, async (req, res) => {
+  try {
+    const { action, reject } = req.body || {};
+    if (action === "gerar") {
+      if (!explainEvents.isEnabled()) {
+        return res.status(409).json({ status: "erro", message: "falta ANTHROPIC_API_KEY no Render" });
+      }
+      return res.status(202).json({ started: explainEvents.startJob() });
+    }
+    if (action !== "liberar" && action !== "esconder") return res.status(400).json({ status: "erro" });
+    await explainEvents.setPublished(action === "liberar", (reject || []).filter(Number.isInteger));
+    feedCache.clear();
+    res.json({ status: "ok" });
+  } catch (err) {
+    res.status(500).json({ status: "erro", message: err.message });
+  }
 });
 
 app.get("/api/radar", async (req, res) => {

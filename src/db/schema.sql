@@ -259,6 +259,10 @@ CREATE INDEX IF NOT EXISTS idx_insider_outcomes_company ON insider_outcomes(comp
 -- Fatos relevantes em português simples, escritos por IA a partir do PDF.
 ALTER TABLE corporate_events ADD COLUMN IF NOT EXISTS explanation TEXT;
 ALTER TABLE corporate_events ADD COLUMN IF NOT EXISTS explanation_attempts INTEGER DEFAULT 0;
+-- Só "explanation" aparece pro usuário. O rascunho guarda o que a IA escreveu
+-- e "problem" o motivo de ter sido barrado.
+ALTER TABLE corporate_events ADD COLUMN IF NOT EXISTS explanation_draft TEXT;
+ALTER TABLE corporate_events ADD COLUMN IF NOT EXISTS explanation_problem TEXT;
 
 CREATE TABLE IF NOT EXISTS weekly_digests (
   id SERIAL PRIMARY KEY,
