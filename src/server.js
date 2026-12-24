@@ -1,6 +1,8 @@
 require("dotenv").config();
 const express = require("express");
 const pool = require("./db/pool");
+const { tickerHistory } = require("./db/tickerOverrides");
+const ingestRunner = require("./ingest/runAll");
 
 const app = express();
 app.use(express.json());
@@ -13,6 +15,16 @@ app.use((req, res, next) => {
   if (req.method === "OPTIONS") return res.sendStatus(200);
   next();
 });
+
+// Rotas internas e de diagnóstico exigem a mesma chave da atualização.
+function requireInternalKey(req, res, next) {
+  const secret = process.env.INGEST_SECRET;
+  if (!secret || req.header("x-ingest-key") !== secret) {
+    return res.status(401).json({ status: "não autorizado" });
+  }
+  next();
+}
+app.use("/api/debug", requireInternalKey);
 
 app.get("/", (req, res) => {
   res.json({ status: "InsideBR API rodando" });
@@ -91,10 +103,10 @@ app.get("/api/companies/price-history/:ticker", cacheMiddleware, async (req, res
       `
       SELECT trade_date, open, high, low, close, volume
       FROM price_history
-      WHERE ticker = $1
+      WHERE ticker = ANY($1::text[])
       ORDER BY trade_date ASC
       `,
-      [req.params.ticker.toUpperCase()]
+      [tickerHistory(req.params.ticker.toUpperCase())]
     );
 
     const points = result.rows.map((r) => ({
@@ -1388,66 +1400,18 @@ app.get("/api/companies/:cnpj/events", cacheMiddleware, async (req, res) => {
 // inteira pode levar alguns minutos — não dá pra deixar o GitHub
 // Actions esperando isso tudo dentro de um único request HTTP.
 // ─────────────────────────────────────────────────────────────
-app.post("/api/internal/ingest-all", async (req, res) => {
-  const providedKey = req.header("x-ingest-key");
-  if (!process.env.INGEST_SECRET || providedKey !== process.env.INGEST_SECRET) {
-    return res.status(401).json({ status: "não autorizado" });
+app.post("/api/internal/ingest-all", requireInternalKey, (req, res) => {
+  const runId = ingestRunner.start(sendWatchlistNotifications);
+  if (!runId) {
+    return res.status(202).json({ status: "em andamento", runId: ingestRunner.getStatus().runId });
   }
+  res.status(202).json({ status: "iniciado", runId });
+});
 
-  res.status(202).json({ status: "iniciado", message: "Atualização rodando em segundo plano." });
-
-  // A partir daqui, roda sem o cliente esperar — erros só vão pro log do Render.
-  (async () => {
-    const year = new Date().getFullYear();
-    const ingestStartedAt = new Date();
-    let success = true;
-    try {
-      console.log(`[auto-ingest] Iniciando atualização automática (${ingestStartedAt.toISOString()})`);
-
-      const { ingestYear: ingestVlmo } = require("./ingest/fetchVlmo");
-      await ingestVlmo(year);
-      console.log("[auto-ingest] VLMO (negociações de insiders) concluído.");
-
-      const { ingestYear: ingestEvents } = require("./ingest/fetchEvents");
-      await ingestEvents(year);
-      console.log("[auto-ingest] Fatos relevantes concluído.");
-
-      const { runMapping } = require("./ingest/mapTickers");
-      await runMapping();
-      console.log("[auto-ingest] Mapeamento de tickers concluído.");
-
-      try {
-        const { ingestYear: ingestFRE } = require("./ingest/fetchFRE");
-        await ingestFRE(year);
-        console.log("[auto-ingest] Formulário de Referência (free float/controlador) concluído.");
-      } catch (freErr) {
-        console.error("[auto-ingest] Falha no FRE (não crítico, seguindo):", freErr.message);
-      }
-
-      await sendWatchlistNotifications(ingestStartedAt);
-
-      console.log(`[auto-ingest] Atualização automática concluída com sucesso (${new Date().toISOString()})`);
-    } catch (err) {
-      success = false;
-      console.error("[auto-ingest] Erro durante a atualização automática:", err.message);
-    }
-
-    // Registra que o app CONFERIU agora, mesmo que não tenha achado
-    // nada novo (dedup por hash) — isso é diferente de "quando o dado
-    // mudou de verdade", e é o que mostramos como "atualizado há Xh".
-    try {
-      await pool.query(
-        `
-        INSERT INTO ingest_status (id, last_checked_at, last_success)
-        VALUES (1, NOW(), $1)
-        ON CONFLICT (id) DO UPDATE SET last_checked_at = NOW(), last_success = $1
-        `,
-        [success]
-      );
-    } catch (statusErr) {
-      console.error("[auto-ingest] Falha ao registrar status da verificação:", statusErr.message);
-    }
-  })();
+// O GitHub Actions consulta aqui até a rodada terminar. Isso também
+// mantém o servidor acordado enquanto a atualização roda.
+app.get("/api/internal/ingest-status", requireInternalKey, (req, res) => {
+  res.json(ingestRunner.getStatus());
 });
 
 app.get("/api/radar", async (req, res) => {
