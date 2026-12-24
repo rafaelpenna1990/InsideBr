@@ -17,30 +17,34 @@ const safeUrl = (url) => (/^https?:\/\//.test(url || "") ? url : null);
 
 const CSS = `
 *{box-sizing:border-box}
-body{margin:0;background:#010815;color:#d6dbd6;font:16px/1.55 -apple-system,Segoe UI,Roboto,Arial,sans-serif}
-main,header,footer{max-width:720px;margin:0 auto;padding:0 20px}
-header{display:flex;align-items:center;justify-content:space-between;padding-top:16px;padding-bottom:16px}
-header a{color:#f4f7f5;text-decoration:none;font-weight:800;font-size:18px}
-h1{color:#f4f7f5;font-size:28px;line-height:1.2;margin:16px 0 4px}
-h2{color:#f4f7f5;font-size:19px;margin:36px 0 10px}
-a{color:#0fd08c}
-.sub{color:#9fada7;margin:0}
-.box{background:#0d1b26;border-left:4px solid #08b77a;border-radius:8px;padding:16px;margin:20px 0}
-.box.medio{border-color:#ffc928}.box.alto{border-color:#ff6674}
-.box strong{color:#f4f7f5;font-size:19px;display:block;margin-bottom:4px}
-.box p{margin:4px 0}
-.btn{display:inline-block;background:#08b77a;color:#010815;font-weight:700;text-decoration:none;padding:11px 18px;border-radius:8px}
+@font-face{font-family:Schibsted;font-weight:400;font-display:swap;src:url(/fonts/schibsted-400.woff2) format("woff2")}
+@font-face{font-family:Schibsted;font-weight:600;font-display:swap;src:url(/fonts/schibsted-600.woff2) format("woff2")}
+@font-face{font-family:Schibsted;font-weight:700;font-display:swap;src:url(/fonts/schibsted-700.woff2) format("woff2")}
+body{margin:0;background:#fff;color:#2f3b4f;font:16px/1.5 Schibsted,-apple-system,Segoe UI,Roboto,Arial,sans-serif}
+main,header,footer{max-width:680px;margin:0 auto;padding:0 20px}
+header{display:flex;align-items:center;justify-content:space-between;padding-top:18px;padding-bottom:18px}
+a{color:#0c1b33;font-weight:600}
+header a{text-decoration:none;font-size:15px}
+header a:first-child{font-weight:700;font-size:18px;letter-spacing:-.02em}
+h1{color:#0c1b33;font-size:32px;line-height:1.15;letter-spacing:-.025em;margin:28px 0 6px}
+h2{color:#0c1b33;font-size:20px;letter-spacing:-.015em;margin:44px 0 8px}
+strong{color:#0c1b33;font-weight:600}
+.sub,.note{color:#5e697b}.sub{margin:0}.note{font-size:14px}
+.box{margin:32px 0 24px}
+.box strong{font-size:24px;line-height:1.35;font-weight:700;letter-spacing:-.02em}
+.box.medio strong{background:#fff4bf}.box.alto strong{background:#ffe45c}
+.box p{margin:8px 0}
+.btn{display:inline-block;background:#0c1b33;color:#fff;text-decoration:none;padding:12px 18px;border-radius:8px}
 .scroll{overflow-x:auto}
-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
-th{color:#9fada7;font-size:14px;font-weight:600;text-align:left}
-th,td{padding:9px 12px 9px 0;border-bottom:1px solid #16283a;vertical-align:top}
+table{width:100%;border-collapse:collapse}
+th{color:#5e697b;font-size:14px;font-weight:400;text-align:left}
+th,td{padding:11px 12px 11px 0;border-bottom:1px solid #e2e6ec;vertical-align:top}
 td.n,th.n{text-align:right;padding-right:0;white-space:nowrap}
-.buy{color:#0fd08c;font-weight:700}.sell{color:#ff7d89;font-weight:700}
-.note{color:#9fada7;font-size:14px}
+.buy{color:#007a45;font-weight:600}.sell{color:#cc2936;font-weight:600}
 ul.plain{list-style:none;padding:0;margin:0}
-ul.plain li{padding:12px 0;border-bottom:1px solid #16283a}
-ul.stocks{columns:2;padding:0;list-style:none}ul.stocks li{padding:5px 0;break-inside:avoid}
-footer{margin-top:44px;padding-top:18px;padding-bottom:44px;border-top:1px solid #16283a;color:#9fada7;font-size:14px}
+ul.plain li{padding:14px 0;border-bottom:1px solid #e2e6ec}
+ul.stocks{columns:2;padding:0;list-style:none}ul.stocks li{padding:6px 0;break-inside:avoid}
+footer{margin-top:56px;padding-top:18px;padding-bottom:44px;color:#5e697b;font-size:14px}
 @media(max-width:480px){ul.stocks{columns:1}td{font-size:15px}th,td{padding-right:9px}}
 `;
 
@@ -61,16 +65,16 @@ ${noindex ? '<meta name="robots" content="noindex">' : `<link rel="canonical" hr
 <meta property="og:url" content="${BASE_URL}${path}">
 <meta property="og:image" content="${BASE_URL}/app/icon-512.png">
 <meta name="twitter:card" content="summary">
-<meta name="theme-color" content="#010815">
+<meta name="theme-color" content="#FFFFFF">
 <link rel="icon" href="/app/icon-192.png">
 <style>${CSS}</style>
 </head>
 <body>
-<header><a href="/acoes">InsideBR</a><a class="btn" style="font-size:15px;color:#010815" href="/app/">Abrir o app</a></header>
+<header><a href="/acoes">InsideBR</a><a href="/app/">Abrir o app</a></header>
 <main>${body}</main>
 <footer>
 <p>Dados públicos da CVM e da B3. Mostramos o que os insiders declararam, sem prever preço. Isto não é recomendação de investimento.</p>
-<p><a href="/acoes">Todas as ações</a> · <a href="/privacy">Privacidade</a></p>
+<p><a href="/acoes">Todas as ações</a> &nbsp; <a href="/privacy">Privacidade</a></p>
 </footer>
 </body>
 </html>`;
