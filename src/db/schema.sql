@@ -236,3 +236,53 @@ CREATE TABLE IF NOT EXISTS alert_rules (
   active BOOLEAN DEFAULT TRUE,
   created_at TIMESTAMP DEFAULT NOW()
 );
+
+-- O que aconteceu com a ação depois de cada mês com compra ou venda de
+-- insiders (sem o controlador). Refeita a cada atualização semanal por
+-- src/services/outcomes.js. Retornos em %.
+CREATE TABLE IF NOT EXISTS insider_outcomes (
+  id SERIAL PRIMARY KEY,
+  company_id INTEGER REFERENCES companies(id),
+  operation_type VARCHAR(10) NOT NULL,
+  month DATE NOT NULL,
+  value NUMERIC,
+  score INTEGER,
+  return_3m NUMERIC,
+  market_3m NUMERIC,
+  return_6m NUMERIC,
+  market_6m NUMERIC,
+  return_12m NUMERIC,
+  market_12m NUMERIC
+);
+CREATE INDEX IF NOT EXISTS idx_insider_outcomes_company ON insider_outcomes(company_id);
+
+-- Fatos relevantes em português simples, escritos por IA a partir do PDF.
+ALTER TABLE corporate_events ADD COLUMN IF NOT EXISTS explanation TEXT;
+ALTER TABLE corporate_events ADD COLUMN IF NOT EXISTS explanation_attempts INTEGER DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS weekly_digests (
+  id SERIAL PRIMARY KEY,
+  created_at TIMESTAMP DEFAULT NOW(),
+  trades_through DATE,
+  items JSONB NOT NULL
+);
+
+-- Avisos na versão web instalada na Tela de Início (Web Push). O endereço
+-- é gerado pelo navegador e não identifica a pessoa.
+CREATE TABLE IF NOT EXISTS web_push_subscriptions (
+  id SERIAL PRIMARY KEY,
+  endpoint TEXT UNIQUE NOT NULL,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  tickers TEXT[] NOT NULL DEFAULT '{}',
+  preferences JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+-- Chaves que o próprio servidor gera (ex.: VAPID dos avisos).
+CREATE TABLE IF NOT EXISTS app_secrets (
+  key VARCHAR(50) PRIMARY KEY,
+  value TEXT NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW()
+);

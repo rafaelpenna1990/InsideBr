@@ -66,3 +66,19 @@ Edite a lista em `src/db/tickerOverrides.js`. Ela é aplicada em toda atualizaç
 
 Rotas internas
 `/api/debug/*` e `/api/internal/*` exigem o cabeçalho `x-ingest-key` com o valor de `INGEST_SECRET`.
+
+O que é calculado depois de cada atualização (`src/services/`)
+- `score.js`: nota de atividade de 0 a 100. Sem negociação é 0; valor pequeno para a empresa trava em "baixa".
+- `outcomes.js`: o que a ação fez 3, 6 e 12 meses depois, contra a bolsa, e se a nota ajudou a prever.
+- `digest.js`: resumo da semana.
+- `notifications.js` e `webPush.js`: avisos pelo app nativo (Expo) e pela versão web instalada na Tela de Início. As chaves são criadas sozinhas e ficam no banco.
+- `explainEvents.js`: fatos relevantes em português simples, por IA. Só roda com `ANTHROPIC_API_KEY`.
+
+Páginas públicas
+`/acoes`, `/acao/PETR4`, `/sitemap.xml` e `/robots.txt` (`src/pages/publicPages.js`).
+
+Variáveis opcionais
+- `ANTHROPIC_API_KEY`: liga os fatos relevantes explicados. O uso é cobrado na conta da Anthropic.
+- `EXPLAIN_MAX_PER_RUN`: teto de documentos lidos por atualização (padrão 120).
+- `ANTHROPIC_MODEL`: modelo usado (padrão `claude-haiku-5-5`).
+- `PUBLIC_URL`: endereço do site, se um dia houver domínio próprio.
