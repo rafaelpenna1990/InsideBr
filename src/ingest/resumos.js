@@ -1,6 +1,6 @@
 /**
  * Conferência dos resumos por IA antes de aparecerem no app.
- *   npm run resumos -- mostrar | gerar | liberar [ids reprovados] | esconder
+ *   npm run resumos -- mostrar | gerar | refazer | liberar [ids reprovados] | esconder
  */
 require("dotenv").config();
 const pool = require("../db/pool");
@@ -9,7 +9,8 @@ const explain = require("../services/explainEvents");
 (async () => {
   const [action = "mostrar", ...ids] = process.argv.slice(2);
   try {
-    if (action === "gerar") {
+    if (action === "refazer") await explain.resetDrafts();
+    if (action === "gerar" || action === "refazer") {
       if (!explain.isEnabled()) throw new Error("falta ANTHROPIC_API_KEY");
       console.log(await explain.explainNewEvents());
     } else if (action === "liberar" || action === "esconder") {
