@@ -9,6 +9,9 @@ on:
       anos_precos:
         description: "Recarregar preços de anos inteiros (ex: 2025 2026). Normalmente vazio."
         required: false
+      anos_balancos:
+        description: "Recarregar balanços de anos inteiros (ex: 2024 2025). Normalmente vazio."
+        required: false
 
 permissions:
   actions: write # só pra manter este agendamento ativo (último passo)
@@ -24,6 +27,7 @@ jobs:
       API: https://insidebr.onrender.com
       INGEST_KEY: ${{ secrets.INGEST_SECRET }}
       PRICE_YEARS: ${{ inputs.anos_precos }}
+      FINANCIAL_YEARS: ${{ inputs.anos_balancos }}
     steps:
       - name: Acordar o backend
         run: |
@@ -33,7 +37,8 @@ jobs:
       - name: Atualizar e esperar o resultado
         run: |
           set -euo pipefail
-          body=$(jq -nc --arg y "$PRICE_YEARS" '{priceYears: [$y | scan("[0-9]{4}") | tonumber]}')
+          body=$(jq -nc --arg p "$PRICE_YEARS" --arg f "$FINANCIAL_YEARS" \
+            'def years: [scan("[0-9]{4}") | tonumber]; {priceYears: ($p | years), financialYears: ($f | years)}')
           run_id=$(curl -X POST "$API/api/internal/ingest-all" -H "x-ingest-key: $INGEST_KEY" \
             -H "Content-Type: application/json" -d "$body" \
             --fail --silent --show-error --max-time 90 | jq -r .runId)
