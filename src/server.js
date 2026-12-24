@@ -18,6 +18,7 @@ const { categorizeEvent } = require("./services/eventCategory");
 const { getCompanyOutcomes, getGeneralOutcomes } = require("./services/outcomes");
 const { getLatestDigest } = require("./services/digest");
 const { sendWatchlistNotifications } = require("./services/notifications");
+const { fetchQuoteList } = require("./utils/brapi");
 const webPush = require("./services/webPush");
 const explainEvents = require("./services/explainEvents");
 const publicPages = require("./pages/publicPages");
@@ -98,14 +99,7 @@ async function getMarketQuotes() {
     return marketCache.data;
   }
 
-  const token = process.env.BRAPI_TOKEN;
-  if (!token) throw new Error("BRAPI_TOKEN não configurado");
-
-  const url = `https://brapi.dev/api/quote/list?token=${token}&type=stock`;
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Falha na brapi (${response.status})`);
-
-  const json = await response.json();
+  const json = await fetchQuoteList();
   const quotes = (json.stocks || [])
     .map((item) => ({
       ticker: item.stock,
@@ -119,13 +113,9 @@ async function getMarketQuotes() {
   return quotes;
 }
 
-// O plano gratuito da brapi limita histórico a ~3 meses e não libera
-// granularidade intraday (15m/60m) de forma confiável — então sempre
-// buscamos o máximo disponível (3 meses, diário) UMA vez só. Os botões
-// de período no app recortam esse mesmo conjunto de pontos, em vez de
-// pedir de novo pra API a cada clique.
+// Cotação do momento de uma ação, tirada da mesma lista (5 min de cache).
 const historyCache = new Map();
-const HISTORY_CACHE_TTL_MS = 15 * 60 * 1000;
+const HISTORY_CACHE_TTL_MS = 5 * 60 * 1000;
 
 // Histórico de preço completo (2020 em diante), do NOSSO banco — sem o
 // limite de 3 meses da brapi. Formato compatível com o que o app já
@@ -166,26 +156,12 @@ app.get("/api/market/history/:ticker", async (req, res) => {
   }
 
   try {
-    const token = process.env.BRAPI_TOKEN;
-    const url = `https://brapi.dev/api/quote/${ticker}?token=${token}&range=3mo&interval=1d`;
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`Falha na brapi (${response.status})`);
-
-    const json = await response.json();
-    const result = (json.results || [])[0];
-    if (!result) return res.json({ points: [] });
-
-    const points = (result.historicalDataPrice || []).map((p) => ({
-      date: p.date, // timestamp unix
-      close: p.close,
-      volume: p.volume ?? null,
-    }));
-
+    const quote = (await getMarketQuotes()).find((q) => q.ticker === ticker);
     const payload = {
-      points,
-      currentPrice: result.regularMarketPrice ?? null,
-      changePercent: result.regularMarketChangePercent ?? null,
-      name: result.shortName || result.longName || ticker,
+      points: [], // o histórico vem do nosso banco, em /price-history
+      currentPrice: quote?.price ?? null,
+      changePercent: quote?.changePercent ?? null,
+      name: quote?.name || ticker,
     };
 
     historyCache.set(ticker, { data: payload, fetchedAt: Date.now() });
@@ -1046,12 +1022,9 @@ app.get("/api/companies/:cnpj/events", cacheMiddleware, async (req, res) => {
 });
 
 // ─────────────────────────────────────────────────────────────
-// ATUALIZAÇÃO AUTOMÁTICA — chamado por um workflow agendado do
-// GitHub Actions (já que o Cron Job nativo do Render exige plano
-// pago). Protegido por uma chave secreta simples no header.
-// Responde na hora e roda em segundo plano, porque a ingestão
-// inteira pode levar alguns minutos — não dá pra deixar o GitHub
-// Actions esperando isso tudo dentro de um único request HTTP.
+// ATUALIZAÇÃO MANUAL por HTTP, em segundo plano. A semanal é o serviço
+// "atualizacao" do Railway, que roda src/ingest/cli.js. Estas rotas só
+// respondem se INGEST_SECRET estiver definido.
 // ─────────────────────────────────────────────────────────────
 app.post("/api/internal/ingest-all", requireInternalKey, (req, res) => {
   const years = (list) =>
@@ -1066,10 +1039,9 @@ app.post("/api/internal/ingest-all", requireInternalKey, (req, res) => {
   res.status(202).json({ status: "iniciado", runId });
 });
 
-// O GitHub Actions consulta aqui até a rodada terminar. Isso também
-// mantém o servidor acordado enquanto a atualização roda.
 app.get("/api/internal/ingest-status", requireInternalKey, (req, res) => {
-  res.json(ingestRunner.getStatus());
+  const { done, ...status } = ingestRunner.getStatus();
+  res.json(status);
 });
 
 // Conferência dos resumos por IA antes de aparecerem no app.

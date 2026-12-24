@@ -6,15 +6,12 @@
  * pelo nome da empresa. Matches de alta confiança são salvos automaticamente;
  * o resto fica numa lista pra revisão manual.
  *
- * Requer BRAPI_TOKEN no .env (grátis em https://brapi.dev/dashboard)
- *
  * Rode com: npm run map-tickers
  */
 require("dotenv").config();
 const pool = require("../db/pool");
+const { fetchQuoteList } = require("../utils/brapi");
 const { hasOverride } = require("../db/tickerOverrides");
-
-const BRAPI_TOKEN = process.env.BRAPI_TOKEN;
 
 // Palavras/sufixos societários que atrapalham a comparação de nomes
 const NOISE_WORDS = new Set([
@@ -79,23 +76,12 @@ function similarityScore(nameA, nameB, idf) {
 
 async function fetchAllTickers() {
   console.log("Buscando lista completa de tickers na brapi.dev...");
-  const url = `https://brapi.dev/api/quote/list?token=${BRAPI_TOKEN}&type=stock`;
-  const response = await fetch(url);
-
-  if (!response.ok) {
-    throw new Error(`Falha ao buscar tickers — status ${response.status}`);
-  }
-
-  const data = await response.json();
+  const data = await fetchQuoteList();
   console.log(`${data.stocks.length} tickers encontrados na brapi.`);
   return data.stocks; // [{ stock: "PETR4", name: "Petrobras PN", ... }]
 }
 
 async function main() {
-  if (!BRAPI_TOKEN) {
-    throw new Error("Faltando BRAPI_TOKEN no .env — pegue um grátis em https://brapi.dev/dashboard");
-  }
-
   // Só códigos do lote padrão: "PETR4F" é o fracionário da mesma ação.
   const tickers = (await fetchAllTickers()).filter((t) => /^[A-Z0-9]{4}\d{1,2}$/.test(t.stock));
   const idf = buildIdfWeights(tickers.map((t) => t.name || ""));

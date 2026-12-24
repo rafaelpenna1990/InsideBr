@@ -7,7 +7,7 @@
  *  3. na dúvida, não mostra: fica só o título e o link, como sempre.
  *
  * Os primeiros resumos ficam em rascunho até alguém conferir e liberar pelo
- * workflow "Resumos por IA". Só funciona com ANTHROPIC_API_KEY no Railway.
+ * comando "npm run resumos -- liberar". Só funciona com ANTHROPIC_API_KEY no Railway.
  */
 const pool = require("../db/pool");
 const { missingNumbers } = require("./numberCheck");
@@ -192,7 +192,7 @@ async function explainNewEvents() {
   ].join("; ");
 }
 
-// ── Conferência e liberação (workflow "Resumos por IA") ──
+// ── Conferência e liberação (src/ingest/resumos.js) ──
 
 let job = { running: false, note: null };
 
