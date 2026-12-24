@@ -16,9 +16,13 @@ const RENAMES = [
   { cnpj: "03.853.896/0001-40", name: "MARFRIG GLOBAL FOODS SA", from: "MRFG3", to: "MBRF3" },
   { cnpj: "71.673.990/0001-77", name: "NATURA COSMETICOS SA", from: "NTCO3", to: "NATU3" },
   { cnpj: "00.359.742/0001-08", name: "FICTOR ALIMENTOS S.A. - EM RECUPERAÇÃO JUDICIAL", from: "ATOM3", to: "FICT3" },
+  { cnpj: "08.402.943/0001-52", name: "GUARARAPES CONFECÇÕES SA", from: "GUAR3", to: "RIAA3" },
+  { cnpj: "31.553.627/0001-01", name: "GRUPO TOKY S.A. - EM RECUPERAÇÃO JUDICIAL", from: "MBLY3", to: "TOKY3" },
+  { cnpj: "58.119.199/0001-51", name: "BRADSAÚDE S.A.", from: "ODPV3", to: "SAUD3" },
+  { cnpj: "26.345.998/0001-50", name: "ECONOMATICA S.A.", from: "TRAD3", to: "ECOM3" },
 ];
 
-// [nome exato na CVM, ticker correto]. null = não tem ação própria na B3
+// [nome na CVM (com espaços simples), ticker correto]. null = não tem ação própria na B3
 // (subsidiária, capital fechado ou só emissora de dívida).
 const BY_NAME = [
   // Estavam em BBAS3
@@ -91,7 +95,7 @@ const OVERRIDDEN_NAMES = new Set([...BY_NAME.map(([n]) => n), ...RENAMES.map((r)
 const OVERRIDDEN_CNPJS = new Set(RENAMES.map((r) => r.cnpj));
 
 function hasOverride(company) {
-  return OVERRIDDEN_NAMES.has((company.name || "").trim()) || OVERRIDDEN_CNPJS.has(company.cnpj);
+  return OVERRIDDEN_NAMES.has((company.name || "").trim().replace(/\s+/g, " ")) || OVERRIDDEN_CNPJS.has(company.cnpj);
 }
 
 // Código atual + o antigo, pra o gráfico de preço não começar do zero
@@ -107,7 +111,10 @@ async function applyOverrides() {
     await client.query("BEGIN");
     for (const [name, ticker] of BY_NAME) {
       const r = await client.query(
-        "UPDATE companies SET ticker = $1 WHERE TRIM(name) = $2 AND ticker IS DISTINCT FROM $1::varchar",
+        // A CVM às vezes manda o nome com espaço duplo.
+        `UPDATE companies SET ticker = $1
+         WHERE REGEXP_REPLACE(TRIM(name), '\\s+', ' ', 'g') = $2
+           AND ticker IS DISTINCT FROM $1::varchar`,
         [ticker, name]
       );
       changed += r.rowCount;

@@ -11,6 +11,20 @@ const unzipper = require("unzipper");
 const readline = require("readline");
 const pool = require("../db/pool");
 
+// Códigos BDI (posições 11-12) que são ação negociada em lote normal: 02 é
+// o lote padrão; os outros são ações de empresas em situação especial
+// (05 sancionada, 06 concordata, 07/08 recuperação extrajudicial/judicial,
+// 09 RAET, 11 intervenção), que a B3 tira do 02.
+const STOCK_BDI_CODES = new Set(["02", "05", "06", "07", "08", "09", "11"]);
+
+function isStockQuote(line) {
+  return (
+    line.slice(0, 2) === "01" &&
+    STOCK_BDI_CODES.has(line.slice(10, 12)) &&
+    line.slice(24, 27) === "010" // mercado à vista
+  );
+}
+
 function buildCandidateUrls(year) {
   return [
     `https://bvmf.bmfbovespa.com.br/InstDados/SerHist/COTAHIST_A${year}.ZIP`,
@@ -132,8 +146,7 @@ async function loadQuotes(client, zipBuffer, since) {
 
   for await (const line of rl) {
     lineCount++;
-    if (line.slice(0, 2) !== "01") continue; // só linhas de cotação, pula header/trailer
-    if (line.slice(10, 12) !== "02") continue; // só lote padrão (BDI=02)
+    if (!isStockQuote(line)) continue;
 
     const ticker = line.slice(12, 24).trim();
     if (!ticker) continue;
@@ -237,7 +250,7 @@ async function main() {
   }
 }
 
-module.exports = { ingestYear, updateRecent, weekdaysAfter };
+module.exports = { ingestYear, updateRecent, weekdaysAfter, isStockQuote };
 
 if (require.main === module) {
   main();
